@@ -4,7 +4,7 @@
 
 Please do not open public issues for security vulnerabilities.
 
-Report security concerns by emailing: alexander@remniov.com
+Report security concerns by emailing: security@doneright.dev
 
 Include:
 

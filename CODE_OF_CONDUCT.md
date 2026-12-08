@@ -23,6 +23,6 @@ Examples of unacceptable behavior:
 
 Community leaders are responsible for clarifying and enforcing these standards.
 
-To report violations, contact: alexander@remniov.com
+To report violations, contact: security@doneright.dev
 
 All reports will be reviewed and investigated promptly and fairly.
