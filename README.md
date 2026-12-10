@@ -1,6 +1,6 @@
 # GitHub PR Checker Bot
 
-[![PR Checks](https://github.com/alexremn/github-prchecker/actions/workflows/pr.yml/badge.svg)](https://github.com/alexremn/github-prchecker/actions/workflows/pr.yml)
+[![PR Checks](https://github.com/alexremn/prcheckerbot/actions/workflows/pr.yml/badge.svg)](https://github.com/alexremn/prcheckerbot/actions/workflows/pr.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](package.json)
 
@@ -183,7 +183,7 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: alexremn/github-prchecker@v1
+      - uses: alexremn/prcheckerbot@v1
         with:
           # All inputs are optional.
           config-path: .github/pr-checker.json

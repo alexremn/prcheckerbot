@@ -6,12 +6,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/alexremn/github-prchecker.git"
+    "url": "git+https://github.com/alexremn/prcheckerbot.git"
   },
   "bugs": {
-    "url": "https://github.com/alexremn/github-prchecker/issues"
+    "url": "https://github.com/alexremn/prcheckerbot/issues"
   },
-  "homepage": "https://github.com/alexremn/github-prchecker#readme",
+  "homepage": "https://github.com/alexremn/prcheckerbot#readme",
   "main": "src/app.js",
   "scripts": {
     "start": "node ./src/server.js",
