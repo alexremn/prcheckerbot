@@ -3,8 +3,13 @@ updates:
   - package-ecosystem: npm
     directory: "/"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
+    assignees: [alexremn]
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -14,8 +19,13 @@ updates:
   - package-ecosystem: github-actions
     directory: "/"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       minor-patch:
         update-types: [minor, patch]
+    assignees: [alexremn]
     schedule:
       interval: weekly
     labels:
@@ -24,6 +34,10 @@ updates:
 
   - package-ecosystem: docker
     directory: "/.docker"
+    assignees: [alexremn]
+    groups:
+      minor-patch:
+        update-types: [minor, patch]
     schedule:
       interval: weekly
     labels:
