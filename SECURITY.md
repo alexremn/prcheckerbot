@@ -13,4 +13,4 @@ Include:
 - Potential impact
 - Suggested remediation (if available)
 
-You will receive an acknowledgement within 3 business days.
+You will get an answer as early as possible, within a week at the latest.
