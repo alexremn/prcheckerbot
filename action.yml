@@ -1,6 +1,6 @@
 name: "PR Checker Bot"
 description: "Validate pull requests against configurable rules (labels, commits, branch freshness, secrets, reviews)."
-author: "Alex Remniov"
+author: "Aleksandr Remniov"
 branding:
   icon: "check-circle"
   color: "green"
