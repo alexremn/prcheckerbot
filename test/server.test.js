@@ -22,9 +22,19 @@ function loadServer(env = {}) {
   require("../src/server");
 }
 
+const ORIGINAL_SIGNAL_LISTENERS = {
+  SIGTERM: process.listeners("SIGTERM"),
+  SIGINT: process.listeners("SIGINT"),
+};
+
 afterEach(() => {
   process.env = ORIGINAL_ENV;
   jest.clearAllMocks();
+  jest.restoreAllMocks();
+  for (const [signal, listeners] of Object.entries(ORIGINAL_SIGNAL_LISTENERS)) {
+    process.removeAllListeners(signal);
+    listeners.forEach((listener) => process.on(signal, listener));
+  }
 });
 
 describe("HOST binding", () => {
@@ -101,5 +111,60 @@ describe("probot bootstrap", () => {
     loadServer();
 
     expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SERVER_USER", () => {
+  let calls;
+
+  function loadAs(uid, env) {
+    calls = [];
+    jest.spyOn(process, "getuid").mockReturnValue(uid);
+    for (const method of ["initgroups", "setgid", "setuid"]) {
+      jest.spyOn(process, method).mockImplementation(() => calls.push(method));
+    }
+    loadServer(env);
+  }
+
+  // The order is the behaviour: after setuid the process may no longer change groups.
+  test("drops root, groups first, when started as root", () => {
+    loadAs(0, { SERVER_USER: "node" });
+
+    expect(calls).toEqual(["initgroups", "setgid", "setuid"]);
+    expect(process.setuid).toHaveBeenCalledWith("node");
+  });
+
+  test.each([
+    ["already unprivileged", 1000, { SERVER_USER: "node" }],
+    ["root without SERVER_USER, as outside the image", 0, {}],
+  ])("changes nothing when %s", (_label, uid, env) => {
+    loadAs(uid, env);
+
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("SIGTERM", () => {
+  test("goes through Probot's SIGINT shutdown so in-flight webhooks finish", () => {
+    const exit = jest.spyOn(process, "exit").mockImplementation(() => {});
+    const probotShutdown = jest.fn();
+    loadServer();
+    process.removeAllListeners("SIGINT");
+    process.on("SIGINT", probotShutdown);
+
+    process.emit("SIGTERM");
+
+    expect(probotShutdown).toHaveBeenCalledTimes(1);
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  test("exits at once when it arrives before Probot is listening", () => {
+    const exit = jest.spyOn(process, "exit").mockImplementation(() => {});
+    loadServer();
+    process.removeAllListeners("SIGINT");
+
+    process.emit("SIGTERM");
+
+    expect(exit).toHaveBeenCalledWith(0);
   });
 });
