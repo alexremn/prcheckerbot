@@ -60,6 +60,7 @@ describe("publishCheckRun", () => {
         repo: "widgets",
         head_sha: "abc123",
         conclusion: "success",
+        external_id: "7",
       })
     );
   });
@@ -83,6 +84,7 @@ describe("publishErrorCheckRun", () => {
 
     const call = context.octokit.rest.checks.create.mock.calls[0][0];
     expect(call.conclusion).toBe("failure");
+    expect(call.external_id).toBe("7");
     expect(call.output.summary).toContain("boom");
   });
 });

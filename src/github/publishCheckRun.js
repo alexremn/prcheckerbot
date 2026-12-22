@@ -53,6 +53,7 @@ async function publishCheckRun(context, pr, results, config) {
     repo,
     name: checkRunName,
     head_sha: pr.head.sha,
+    external_id: String(pr.number),
     status: "completed",
     conclusion: passed ? "success" : "failure",
     output: {
@@ -75,6 +76,7 @@ async function publishErrorCheckRun(context, pr, error, config) {
     repo,
     name: checkRunName,
     head_sha: pr.head.sha,
+    external_id: String(pr.number),
     status: "completed",
     conclusion: "failure",
     output: {

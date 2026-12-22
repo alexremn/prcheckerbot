@@ -142,14 +142,13 @@ async function runAction() {
     fail(log, `No pull_request found in event payload for "${eventName}"`);
   }
 
-  if (eventName === "pull_request_review" || !Number.isFinite(pr.additions)) {
-    pr = await loadPullRequest(context, pr.number);
-  }
-
   const failOnFailure = parseBool(readEnv("INPUT_FAIL_ON_FAILURE"), true);
 
   let results;
   try {
+    // The event file is a snapshot, and re-running a workflow replays the old one:
+    // a label added since then would never be seen.
+    pr = await loadPullRequest(context, pr.number);
     results = await evaluatePullRequest(context, pr, config);
   } catch (error) {
     log.error({ err: error }, `Evaluation failed for PR #${pr.number}`);

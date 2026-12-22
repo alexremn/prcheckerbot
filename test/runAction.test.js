@@ -508,55 +508,31 @@ describe("runAction environment validation", () => {
 });
 
 describe("runAction pull request loading", () => {
-  test("uses the payload pull request when additions are already present", async () => {
-    const payloadPr = makePayloadPr();
-    setupActionEnv({ payload: { pull_request: payloadPr } });
+  // Re-running a workflow replays the original event file, so its labels, title
+  // and body are whatever they were when the event first fired.
+  test.each(["pull_request", "pull_request_target", "pull_request_review"])(
+    "evaluates the current pull request rather than the %s event snapshot",
+    async (eventName) => {
+      const loadedPr = makePayloadPr({ number: 42, labels: [{ name: "qa passed" }] });
+      loadPullRequest.mockResolvedValue(loadedPr);
+      setupActionEnv({ eventName, payload: { pull_request: makePayloadPr({ number: 42, labels: [] }) } });
 
-    await runAction();
+      await runAction();
 
-    expect(loadPullRequest).not.toHaveBeenCalled();
-    expect(evaluatePullRequest.mock.calls[0][1]).toEqual(payloadPr);
-  });
+      expect(loadPullRequest.mock.calls[0][1]).toBe(42);
+      expect(loadPullRequest.mock.calls[0][0].repo()).toEqual({ owner: "acme", repo: "widgets" });
+      expect(evaluatePullRequest.mock.calls[0][1]).toBe(loadedPr);
+    }
+  );
 
-  test("uses the payload pull request when additions are zero", async () => {
-    setupActionEnv({ payload: { pull_request: makePayloadPr({ additions: 0 }) } });
+  test("reports passed=false when the pull request cannot be loaded", async () => {
+    loadPullRequest.mockRejectedValue(new Error("502 bad gateway"));
+    setupActionEnv();
 
-    await runAction();
+    await expect(runAction()).rejects.toThrow("EXIT:1");
 
-    expect(loadPullRequest).not.toHaveBeenCalled();
-  });
-
-  test("refetches the pull request for review events", async () => {
-    const loadedPr = makePayloadPr({ number: 42, additions: 99 });
-    loadPullRequest.mockResolvedValue(loadedPr);
-    setupActionEnv({
-      eventName: "pull_request_review",
-      payload: { pull_request: makePayloadPr({ number: 42 }) },
-    });
-
-    await runAction();
-
-    expect(loadPullRequest).toHaveBeenCalledTimes(1);
-    expect(loadPullRequest.mock.calls[0][1]).toBe(42);
-    expect(loadPullRequest.mock.calls[0][0].repo()).toEqual({ owner: "acme", repo: "widgets" });
-    expect(evaluatePullRequest.mock.calls[0][1]).toBe(loadedPr);
-  });
-
-  test("refetches the pull request when additions are undefined", async () => {
-    setupActionEnv({ payload: { pull_request: { number: 7, head: { sha: "abc123" } } } });
-
-    await runAction();
-
-    expect(loadPullRequest).toHaveBeenCalledTimes(1);
-    expect(loadPullRequest.mock.calls[0][1]).toBe(7);
-  });
-
-  test("refetches the pull request when additions are not a finite number", async () => {
-    setupActionEnv({ payload: { pull_request: makePayloadPr({ additions: null }) } });
-
-    await runAction();
-
-    expect(loadPullRequest).toHaveBeenCalledTimes(1);
+    expect(readFileOrNull(process.env.GITHUB_OUTPUT)).toContain("passed=false");
+    expect(publishErrorCheckRun.mock.calls[0][1]).toEqual(makePayloadPr());
   });
 });
 
