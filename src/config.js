@@ -16,7 +16,15 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function deepMerge(base, override) {
+function kindOf(value) {
+  if (value === null) return "null";
+  return Array.isArray(value) ? "array" : typeof value;
+}
+
+// A value whose type differs from the default is reported and dropped, so the
+// default stays. Merging it would not switch a rule off: `"minApprovals": false`
+// reads as "no settings", which runs the rule, and `"labels": "wip"` blocks nothing.
+function deepMerge(base, override, onTypeMismatch, parentPath = "") {
   if (Array.isArray(base) || Array.isArray(override)) {
     return Array.isArray(override) ? [...override] : [...base];
   }
@@ -33,9 +41,15 @@ function deepMerge(base, override) {
     }
 
     const baseValue = base[key];
+    const keyPath = `${parentPath}${key}`;
+
+    if (Object.hasOwn(base, key) && kindOf(baseValue) !== kindOf(overrideValue)) {
+      onTypeMismatch?.(keyPath, kindOf(baseValue), kindOf(overrideValue));
+      continue;
+    }
 
     if (isPlainObject(baseValue) && isPlainObject(overrideValue)) {
-      merged[key] = deepMerge(baseValue, overrideValue);
+      merged[key] = deepMerge(baseValue, overrideValue, onTypeMismatch, `${keyPath}.`);
       continue;
     }
 
@@ -103,11 +117,6 @@ function validateChecksConfig(config, log) {
       continue;
     }
 
-    if (!isPlainObject(checkConfig)) {
-      logWarn(log, `"checks.${checkName}" must be an object — ignored`);
-      continue;
-    }
-
     const knownKeys = new Set(rule.configKeys);
     for (const optionKey of Object.keys(checkConfig)) {
       if (!knownKeys.has(optionKey)) {
@@ -131,7 +140,9 @@ function loadConfig(log) {
   const customConfig = parseJsonFile(resolvedCustomPath, "custom");
 
   logInfo(log, `Using custom config: ${resolvedCustomPath}`);
-  const merged = deepMerge(defaultConfig, customConfig);
+  const merged = deepMerge(defaultConfig, customConfig, (keyPath, expected, actual) => {
+    logWarn(log, `"${keyPath}" must be of type ${expected}, not ${actual} — keeping the default`);
+  });
   validateChecksConfig(merged, log);
   return merged;
 }

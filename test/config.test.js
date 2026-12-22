@@ -247,18 +247,51 @@ describe("logger fallbacks", () => {
   });
 });
 
-describe("validateChecksConfig non-object check values", () => {
+describe("loadConfig with values of the wrong type", () => {
+  let dir;
+
+  function loadCustom(customConfig) {
+    const customPath = path.join(dir, "custom.json");
+    fs.writeFileSync(customPath, JSON.stringify(customConfig));
+    process.env[CONFIG_ENV_VAR] = customPath;
+    const log = silentLog();
+    return { config: loadConfig(log), warnings: log.warn.mock.calls.map(([message]) => message) };
+  }
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "prchecker-types-"));
+  });
+
+  afterEach(() => {
+    delete process.env[CONFIG_ENV_VAR];
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // `"minApprovals": false` used to switch the check ON: the non-object was
+  // reported as ignored, and a check without settings counts as enabled.
   test.each([
-    ["a string", "yes"],
-    ["a number", 3],
-    ["an array", ["enabled"]],
-    ["null", null],
-  ])("warns when checks.labelsRequired is %s", (_description, value) => {
+    ["checks.minApprovals", false, { checks: { minApprovals: false } }],
+    ["checks.minApprovals", null, { checks: { minApprovals: null } }],
+    ["checks.minApprovals.enabled", "false", { checks: { minApprovals: { enabled: "false" } } }],
+    ["checks.minApprovals.required", "2", { checks: { minApprovals: { required: "2" } } }],
+    ["checks.blockedLabels.labels", "wip", { checks: { blockedLabels: { labels: "wip" } } }],
+    ["checks", null, { checks: null }],
+    ["checkRun.name", 5, { checkRun: { name: 5 } }],
+  ])("keeps the default and warns when %s is %j", (keyPath, _value, customConfig) => {
+    const defaults = loadConfig(silentLog());
+
+    const { config, warnings } = loadCustom(customConfig);
+
+    expect(config).toEqual(defaults);
+    expect(warnings).toEqual([expect.stringContaining(`"${keyPath}"`)]);
+  });
+
+  test("the shipped example config loads without warnings", () => {
+    process.env[CONFIG_ENV_VAR] = path.join(__dirname, "../config/custom.example.json");
     const log = silentLog();
 
-    validateChecksConfig({ checks: { labelsRequired: value } }, log);
+    loadConfig(log);
 
-    expect(log.warn).toHaveBeenCalledWith('"checks.labelsRequired" must be an object — ignored');
-    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).not.toHaveBeenCalled();
   });
 });
