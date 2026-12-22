@@ -16,7 +16,12 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event.workflow_run.conclusion == 'success'
+    # A fork's pull request can bring its own workflow named "Release": only a push to
+    # this repository may publish.
+    if: |
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     env:
       IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/prcheckerbot
@@ -24,17 +29,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Resolve release tag
         id: tag
         shell: bash
         env:
-          # The tag that was pushed. Looking tags up on the commit would pick
-          # v1.2.0-rc.1 over v1.2.0 when a release candidate is promoted.
+          # Exactly the pushed tag, so promoting v1.2.0-rc.1 to v1.2.0 publishes v1.2.0.
+          # It must exist on this commit: a branch can carry a version-like name too.
           tag: ${{ github.event.workflow_run.head_branch }}
         run: |
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || ! git tag --points-at HEAD | grep -qxF -- "$tag"; then
             echo "No release tag resolved for this event; skipping Docker publish."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
