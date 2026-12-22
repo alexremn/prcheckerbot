@@ -22,31 +22,25 @@ jobs:
     steps:
       - name: Checkout (release event)
         if: github.event_name == 'release'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           ref: ${{ github.event.release.tag_name }}
 
       - name: Checkout (workflow run event)
         if: github.event_name == 'workflow_run'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Resolve release tag
         id: tag
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          # The tag that was released or pushed, never a lookup on the commit: that
+          # would pick v1.2.0-rc.1 over v1.2.0 when a release candidate is promoted.
+          tag: ${{ github.event.release.tag_name || github.event.workflow_run.head_branch }}
         run: |
-          if [ "$EVENT_NAME" = "release" ]; then
-            tag="$RELEASE_TAG"
-          else
-            tag="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n1)"
-          fi
-          if [ -z "$tag" ]; then
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             echo "No release tag resolved; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
@@ -57,7 +51,7 @@ jobs:
 
       - name: Install Helm
         if: steps.tag.outputs.skip != 'true'
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.2.0
 

@@ -51,7 +51,7 @@ commit_parsers = [
   { message = "^test", group = "<!-- 5 -->Tests" },
   { message = "^ci", group = "<!-- 6 -->CI/CD" },
   { message = "^chore\\(release\\):", skip = true },
-  { message = "^chore\\(deps\\)", group = "<!-- 7 -->Dependencies" },
+  { message = "^chore\\(deps", group = "<!-- 7 -->Dependencies" },
   { message = "^chore", group = "<!-- 8 -->Miscellaneous" },
   { message = ".*", group = "<!-- 9 -->Other" },
 ]
