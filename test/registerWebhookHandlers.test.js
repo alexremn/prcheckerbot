@@ -1,7 +1,5 @@
-jest.mock("../src/github/loadPullRequest", () => ({ loadPullRequest: jest.fn() }));
 jest.mock("../src/workflow/runPrValidation", () => ({ runPrValidation: jest.fn() }));
 
-const { loadPullRequest } = require("../src/github/loadPullRequest");
 const { runPrValidation } = require("../src/workflow/runPrValidation");
 const { registerWebhookHandlers } = require("../src/runtime/registerWebhookHandlers");
 
@@ -43,21 +41,13 @@ function makeContext(payload) {
   };
 }
 
-function makeCheckRunContext(checkRun) {
-  return makeContext({ check_run: checkRun });
-}
-
 beforeEach(() => {
   jest.clearAllMocks();
-  loadPullRequest.mockImplementation(async (context, number) => ({
-    number,
-    title: `fetched #${number}`,
-  }));
   runPrValidation.mockResolvedValue(undefined);
 });
 
 describe("registerWebhookHandlers subscriptions", () => {
-  test("subscribes to every pull_request, pull_request_review and check_run event it handles", () => {
+  test("subscribes to every pull request, review, check run and check suite event it handles", () => {
     const app = makeApp();
 
     registerWebhookHandlers(app, {});
@@ -67,12 +57,13 @@ describe("registerWebhookHandlers subscriptions", () => {
       "pull_request_review.submitted",
       "pull_request_review.dismissed",
       "check_run.rerequested",
+      "check_suite.rerequested",
     ]);
   });
 });
 
 describe("pull_request events", () => {
-  test("validates the pull request straight from the payload for each subscribed event", async () => {
+  test("validates the pull request named by the payload for each subscribed event", async () => {
     const app = makeApp();
     const config = { checkRun: { name: "PR Checker" } };
     registerWebhookHandlers(app, config);
@@ -87,15 +78,6 @@ describe("pull_request events", () => {
     expect(runPrValidation).toHaveBeenCalledTimes(PULL_REQUEST_EVENTS.length);
   });
 
-  test("does not refetch the pull request for pull_request events", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, {});
-
-    await app.handlerFor("pull_request.opened")(makeContext({ pull_request: { number: 1 } }));
-
-    expect(loadPullRequest).not.toHaveBeenCalled();
-  });
-
   test("passes the same context object it received to runPrValidation", async () => {
     const app = makeApp();
     registerWebhookHandlers(app, {});
@@ -104,15 +86,6 @@ describe("pull_request events", () => {
     await app.handlerFor("pull_request.synchronize")(context);
 
     expect(runPrValidation).toHaveBeenCalledWith(context, { number: 3 }, {});
-  });
-
-  test("forwards an absent pull_request payload as undefined", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, {});
-
-    await app.handlerFor("pull_request.edited")(makeContext({}));
-
-    expect(runPrValidation).toHaveBeenCalledWith(expect.anything(), undefined, {});
   });
 
   test("rejects when runPrValidation rejects", async () => {
@@ -127,154 +100,85 @@ describe("pull_request events", () => {
 });
 
 describe("pull_request_review events", () => {
-  test("refetches the pull request before validating a submitted review", async () => {
+  test.each(["submitted", "dismissed"])("validates the reviewed pull request when a review is %s", async (action) => {
     const app = makeApp();
     const config = {};
     registerWebhookHandlers(app, config);
 
-    await app.handlerFor("pull_request_review.submitted")(
-      makeContext({ pull_request: { number: 12 } })
-    );
+    await app.handlerFor(`pull_request_review.${action}`)(makeContext({ pull_request: { number: 12 } }));
 
-    expect(loadPullRequest).toHaveBeenCalledWith(expect.anything(), 12);
-    expect(runPrValidation).toHaveBeenCalledWith(
-      expect.anything(),
-      { number: 12, title: "fetched #12" },
-      config
-    );
-  });
-
-  test("refetches the pull request before validating a dismissed review", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, {});
-
-    await app.handlerFor("pull_request_review.dismissed")(
-      makeContext({ pull_request: { number: 13 } })
-    );
-
-    expect(loadPullRequest).toHaveBeenCalledWith(expect.anything(), 13);
-    expect(runPrValidation).toHaveBeenCalledWith(
-      expect.anything(),
-      { number: 13, title: "fetched #13" },
-      {}
-    );
-  });
-
-  test("rejects without validating when the refetch fails", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, {});
-    loadPullRequest.mockRejectedValue(new Error("404 not found"));
-
-    await expect(
-      app.handlerFor("pull_request_review.submitted")(makeContext({ pull_request: { number: 5 } }))
-    ).rejects.toThrow("404 not found");
-    expect(runPrValidation).not.toHaveBeenCalled();
+    expect(runPrValidation).toHaveBeenCalledWith(expect.anything(), { number: 12 }, config);
   });
 });
 
+function attachedPr(number, baseRepoId = 10) {
+  return { number, base: { repo: { id: baseRepoId } } };
+}
+
 describe("check_run.rerequested", () => {
-  test("revalidates the pull request attached to our check run", async () => {
+  function rerequest(checkRun, config = {}) {
     const app = makeApp();
-    const config = {};
+    const context = makeContext({ repository: { id: 10 }, check_run: checkRun });
     registerWebhookHandlers(app, config);
+    return { context, done: app.handlerFor("check_run.rerequested")(context) };
+  }
 
-    await app.handlerFor("check_run.rerequested")(
-      makeCheckRunContext({ name: "PR Checker", pull_requests: [{ number: 21 }] })
-    );
+  function validatedNumbers() {
+    return runPrValidation.mock.calls.map(([, pr]) => pr.number);
+  }
 
-    expect(loadPullRequest).toHaveBeenCalledWith(expect.anything(), 21);
-    expect(runPrValidation).toHaveBeenCalledWith(
-      expect.anything(),
-      { number: 21, title: "fetched #21" },
-      config
-    );
+  test("revalidates every pull request attached to our check run", async () => {
+    await rerequest({ name: "PR Checker", pull_requests: [attachedPr(1), attachedPr(2), attachedPr(3)] }).done;
+
+    expect(validatedNumbers()).toEqual([1, 2, 3]);
   });
 
-  test("revalidates every pull request attached to the same check run", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, {});
+  // In a repository that is itself a fork, GitHub also lists pull requests opened
+  // against the upstream; those numbers mean something else here.
+  test("skips pull requests that target another repository", async () => {
+    await rerequest({ name: "PR Checker", pull_requests: [attachedPr(8, 99), attachedPr(9)] }).done;
 
-    await app.handlerFor("check_run.rerequested")(
-      makeCheckRunContext({
-        name: "PR Checker",
-        pull_requests: [{ number: 1 }, { number: 2 }, { number: 3 }],
-      })
-    );
-
-    expect(runPrValidation).toHaveBeenCalledTimes(3);
-    expect(loadPullRequest.mock.calls.map(([, number]) => number)).toEqual([1, 2, 3]);
-    expect(runPrValidation.mock.calls.map(([, pr]) => pr.number)).toEqual([1, 2, 3]);
+    expect(validatedNumbers()).toEqual([9]);
   });
 
   test("ignores a check run rerun that belongs to another app", async () => {
-    const app = makeApp();
-    const context = makeCheckRunContext({
-      name: "Someone Else CI",
-      pull_requests: [{ number: 4 }],
-    });
-    registerWebhookHandlers(app, {});
+    const { context, done } = rerequest({ name: "Someone Else CI", pull_requests: [attachedPr(4)] });
+    await done;
 
-    await app.handlerFor("check_run.rerequested")(context);
-
-    expect(loadPullRequest).not.toHaveBeenCalled();
     expect(runPrValidation).not.toHaveBeenCalled();
     expect(context.log.warn).not.toHaveBeenCalled();
   });
 
-  test("warns and skips validation when the check run has no pull requests", async () => {
-    const app = makeApp();
-    const context = makeCheckRunContext({ name: "PR Checker", pull_requests: [] });
-    registerWebhookHandlers(app, {});
+  // GitHub sends an empty pull_requests array for pull requests from forks.
+  test("revalidates a fork pull request through the number stored in external_id", async () => {
+    await rerequest({ name: "PR Checker", pull_requests: [], external_id: "77", head_sha: "f0f0" }).done;
 
-    await app.handlerFor("check_run.rerequested")(context);
+    expect(runPrValidation).toHaveBeenCalledWith(
+      expect.anything(),
+      { number: 77, head: { sha: "f0f0" } },
+      {}
+    );
+  });
+
+  test.each([
+    ["pull_requests is empty and external_id is blank", { pull_requests: [], external_id: "" }],
+    ["pull_requests is missing", {}],
+    ["pull_requests is not an array", { pull_requests: null, external_id: null }],
+    ["external_id is not a number", { pull_requests: [], external_id: "build-9" }],
+  ])("warns and skips validation when %s", async (_label, fields) => {
+    const { context, done } = rerequest({ name: "PR Checker", ...fields });
+    await done;
 
     expect(context.log.warn).toHaveBeenCalledWith("No PR associated with this check run");
     expect(runPrValidation).not.toHaveBeenCalled();
-  });
-
-  test("warns and skips validation when pull_requests is missing", async () => {
-    const app = makeApp();
-    const context = makeCheckRunContext({ name: "PR Checker" });
-    registerWebhookHandlers(app, {});
-
-    await app.handlerFor("check_run.rerequested")(context);
-
-    expect(context.log.warn).toHaveBeenCalledWith("No PR associated with this check run");
-    expect(loadPullRequest).not.toHaveBeenCalled();
-  });
-
-  test("warns and skips validation when pull_requests is not an array", async () => {
-    const app = makeApp();
-    const context = makeCheckRunContext({ name: "PR Checker", pull_requests: null });
-    registerWebhookHandlers(app, {});
-
-    await app.handlerFor("check_run.rerequested")(context);
-
-    expect(context.log.warn).toHaveBeenCalledWith("No PR associated with this check run");
-    expect(loadPullRequest).not.toHaveBeenCalled();
   });
 
   test("matches the check run name configured in checkRun.name", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, { checkRun: { name: "Custom Gate" } });
+    const config = { checkRun: { name: "Custom Gate" } };
+    await rerequest({ name: "Custom Gate", pull_requests: [attachedPr(31)] }, config).done;
+    await rerequest({ name: "PR Checker", pull_requests: [attachedPr(32)] }, config).done;
 
-    await app.handlerFor("check_run.rerequested")(
-      makeCheckRunContext({ name: "Custom Gate", pull_requests: [{ number: 31 }] })
-    );
-
-    expect(runPrValidation).toHaveBeenCalledTimes(1);
-    expect(loadPullRequest).toHaveBeenCalledWith(expect.anything(), 31);
-  });
-
-  test("ignores the default check run name once a custom name is configured", async () => {
-    const app = makeApp();
-    registerWebhookHandlers(app, { checkRun: { name: "Custom Gate" } });
-
-    await app.handlerFor("check_run.rerequested")(
-      makeCheckRunContext({ name: "PR Checker", pull_requests: [{ number: 31 }] })
-    );
-
-    expect(runPrValidation).not.toHaveBeenCalled();
+    expect(validatedNumbers()).toEqual([31]);
   });
 
   test("falls back to the default check run name when config is undefined", async () => {
@@ -282,31 +186,33 @@ describe("check_run.rerequested", () => {
     registerWebhookHandlers(app, undefined);
 
     await app.handlerFor("check_run.rerequested")(
-      makeCheckRunContext({ name: "PR Checker", pull_requests: [{ number: 41 }] })
+      makeContext({ repository: { id: 10 }, check_run: { name: "PR Checker", pull_requests: [attachedPr(41)] } })
     );
 
-    expect(runPrValidation).toHaveBeenCalledWith(
-      expect.anything(),
-      { number: 41, title: "fetched #41" },
-      undefined
-    );
+    expect(validatedNumbers()).toEqual([41]);
   });
+});
 
-  test("stops revalidating and rejects when one pull request fails to load", async () => {
+describe("check_suite.rerequested", () => {
+  test("revalidates every pull request in the suite when all checks are re-run", async () => {
     const app = makeApp();
     registerWebhookHandlers(app, {});
-    loadPullRequest
-      .mockImplementationOnce(async (context, number) => ({ number }))
-      .mockRejectedValueOnce(new Error("rate limited"));
 
-    await expect(
-      app.handlerFor("check_run.rerequested")(
-        makeCheckRunContext({
-          name: "PR Checker",
-          pull_requests: [{ number: 51 }, { number: 52 }, { number: 53 }],
-        })
-      )
-    ).rejects.toThrow("rate limited");
-    expect(runPrValidation).toHaveBeenCalledTimes(1);
+    await app.handlerFor("check_suite.rerequested")(
+      makeContext({ repository: { id: 10 }, check_suite: { pull_requests: [attachedPr(5), attachedPr(6)] } })
+    );
+
+    expect(runPrValidation.mock.calls.map(([, pr]) => pr.number)).toEqual([5, 6]);
+  });
+
+  test("warns when the suite lists no pull requests", async () => {
+    const app = makeApp();
+    const context = makeContext({ repository: { id: 10 }, check_suite: { pull_requests: [] } });
+    registerWebhookHandlers(app, {});
+
+    await app.handlerFor("check_suite.rerequested")(context);
+
+    expect(context.log.warn).toHaveBeenCalledWith("No PR associated with this check suite");
+    expect(runPrValidation).not.toHaveBeenCalled();
   });
 });

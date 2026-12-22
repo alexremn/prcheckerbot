@@ -26,8 +26,8 @@ function makeContext(repoSlug = { owner: "acme", repo: "widgets" }) {
 function makePr(overrides = {}) {
   return {
     number: 42,
-    base: { ref: "main", repo: { owner: { login: "acme" } } },
-    head: { ref: "feature", repo: { owner: { login: "acme" } } },
+    base: { ref: "main" },
+    head: { ref: "feature", sha: "abc123" },
     ...overrides,
   };
 }
@@ -103,7 +103,7 @@ describe("collectPullRequestData required data kinds", () => {
     expect(data.files).toEqual([]);
   });
 
-  test("compares base to head with per_page 1 when branchUpToDate is enabled", async () => {
+  test("compares the base branch to the head commit with per_page 1 when branchUpToDate is enabled", async () => {
     const context = makeContext();
     context.octokit.rest.repos.compareCommits.mockResolvedValue({ data: { behind_by: 3 } });
 
@@ -116,7 +116,7 @@ describe("collectPullRequestData required data kinds", () => {
       owner: "acme",
       repo: "widgets",
       base: "main",
-      head: "feature",
+      head: "abc123",
       per_page: 1,
     });
     expect(data.compare).toEqual({ behind_by: 3 });
@@ -138,89 +138,21 @@ describe("collectPullRequestData required data kinds", () => {
   });
 });
 
-describe("collectPullRequestData ref qualification", () => {
-  function compareArgs(context) {
-    return context.octokit.rest.repos.compareCommits.mock.calls[0][0];
-  }
+describe("collectPullRequestData head commit", () => {
+  // `owner:branch` returns 404 once a fork is deleted, and resolves to the wrong
+  // branch when the fork belongs to the base repository's own organisation.
+  test.each([
+    ["the fork was deleted", null],
+    ["the fork belongs to the same owner", { name: "widgets-fork", owner: { login: "acme" } }],
+  ])("compares by commit when %s", async (_label, headRepo) => {
+    const context = makeContext();
+    const pr = makePr({ head: { ref: "main", sha: "f0f0", repo: headRepo } });
 
-  async function collectWithCompare(context, pr) {
     await collectPullRequestData(context, pr, { checks: checksEnablingOnly("branchUpToDate") });
-    return compareArgs(context);
-  }
 
-  test("uses the bare ref when head lives in the same owner's repo", async () => {
-    const context = makeContext();
-
-    const args = await collectWithCompare(context, makePr());
-
-    expect(args.head).toBe("feature");
-  });
-
-  test("prefixes the head ref with the fork owner", async () => {
-    const context = makeContext();
-    const pr = makePr({ head: { ref: "feature", repo: { owner: { login: "forker" } } } });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.head).toBe("forker:feature");
-    expect(args.base).toBe("main");
-  });
-
-  test("falls back to the base owner when head carries no repo", async () => {
-    const context = makeContext();
-    const pr = makePr({ head: { ref: "feature" } });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.head).toBe("feature");
-  });
-
-  test("falls back to the base owner when the head repo has no owner", async () => {
-    const context = makeContext();
-    const pr = makePr({ head: { ref: "feature", repo: {} } });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.head).toBe("feature");
-  });
-
-  test("falls back to the base owner when the head repo owner has no login", async () => {
-    const context = makeContext();
-    const pr = makePr({ head: { ref: "feature", repo: { owner: {} } } });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.head).toBe("feature");
-  });
-
-  test("yields an empty ref when a side is missing entirely", async () => {
-    const context = makeContext();
-    const pr = makePr({ base: undefined, head: undefined });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.base).toBe("");
-    expect(args.head).toBe("");
-  });
-
-  test("yields an empty ref when a side carries no ref", async () => {
-    const context = makeContext();
-    const pr = makePr({ base: { repo: { owner: { login: "acme" } } }, head: {} });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.base).toBe("");
-    expect(args.head).toBe("");
-  });
-
-  test("returns bare refs when the resolved owner is empty", async () => {
-    const context = makeContext({ owner: "", repo: "widgets" });
-    const pr = makePr({ base: { ref: "main" }, head: { ref: "feature" } });
-
-    const args = await collectWithCompare(context, pr);
-
-    expect(args.base).toBe("main");
-    expect(args.head).toBe("feature");
+    expect(context.octokit.rest.repos.compareCommits).toHaveBeenCalledWith(
+      expect.objectContaining({ base: "main", head: "f0f0" })
+    );
   });
 });
 

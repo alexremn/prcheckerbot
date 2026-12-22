@@ -1,7 +1,9 @@
 jest.mock("../src/engine/evaluatePullRequest");
+jest.mock("../src/github/loadPullRequest");
 jest.mock("../src/github/publishCheckRun");
 
 const { evaluatePullRequest } = require("../src/engine/evaluatePullRequest");
+const { loadPullRequest } = require("../src/github/loadPullRequest");
 const { publishCheckRun, publishErrorCheckRun } = require("../src/github/publishCheckRun");
 const { runPrValidation } = require("../src/workflow/runPrValidation");
 
@@ -26,8 +28,45 @@ function makePr(overrides = {}) {
 
 const config = { checkRun: { name: "PR Checker" } };
 
+let currentPr;
+
+beforeEach(() => {
+  currentPr = makePr();
+  loadPullRequest.mockImplementation(async () => currentPr);
+});
+
 afterEach(() => {
   jest.resetAllMocks();
+});
+
+describe("runPrValidation pull request state", () => {
+  // Opening a PR with labels fires "opened" and "labeled" together; judging the
+  // payload snapshots let the older verdict overwrite the newer one.
+  test("evaluates the current pull request, not the snapshot in the event payload", async () => {
+    const context = makeContext();
+    const snapshot = makePr({ labels: [] });
+    currentPr = makePr({ labels: [{ name: "qa passed" }], head: { sha: "newer" } });
+    const results = { failures: [], warnings: [] };
+    evaluatePullRequest.mockResolvedValue(results);
+
+    await runPrValidation(context, snapshot, config);
+
+    expect(loadPullRequest).toHaveBeenCalledWith(context, 7);
+    expect(evaluatePullRequest).toHaveBeenCalledWith(context, currentPr, config);
+    expect(publishCheckRun).toHaveBeenCalledWith(context, currentPr, results, config);
+  });
+
+  test("publishes an error check run on the payload's commit when the pull request cannot be loaded", async () => {
+    const context = makeContext();
+    const snapshot = makePr();
+    const error = new Error("502 bad gateway");
+    loadPullRequest.mockRejectedValue(error);
+
+    await runPrValidation(context, snapshot, config);
+
+    expect(publishErrorCheckRun).toHaveBeenCalledWith(context, snapshot, error, config);
+    expect(evaluatePullRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe("runPrValidation logging", () => {
@@ -81,7 +120,8 @@ describe("runPrValidation logging", () => {
     const context = makeContext({ action: undefined, repository: undefined });
     evaluatePullRequest.mockResolvedValue({ failures: [], warnings: [] });
 
-    await runPrValidation(context, makePr({ title: "" }), config);
+    currentPr = makePr({ title: "" });
+    await runPrValidation(context, currentPr, config);
 
     expect(context.log.info.mock.calls[0][1]).toBe("PR #7 ");
   });

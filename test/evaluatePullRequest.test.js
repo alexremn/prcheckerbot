@@ -30,7 +30,7 @@ function makePr(overrides = {}) {
     body: "A meaningful description.",
     labels: [{ name: "enhancement" }],
     base: { ref: "main" },
-    head: { ref: "feature", repo: { owner: { login: "acme" } } },
+    head: { ref: "feature", sha: "abc123" },
     additions: 1,
     deletions: 1,
     ...overrides,
@@ -137,29 +137,9 @@ describe("evaluatePullRequest", () => {
     const { failures } = await evaluatePullRequest(context, makePr(), config);
 
     expect(context.octokit.rest.repos.compareCommits).toHaveBeenCalledWith(
-      expect.objectContaining({ base: "main", head: "feature" })
+      expect.objectContaining({ base: "main", head: "abc123" })
     );
     expect(failures[0]).toContain("9 commits behind main");
-  });
-
-  test("qualifies head ref with owner for fork PRs", async () => {
-    const context = makeContext();
-    const pr = makePr({ head: { ref: "feature", repo: { owner: { login: "forker" } } } });
-    const config = {
-      checks: {
-        labelsRequired: { enabled: false },
-        descriptionRequired: { enabled: false },
-        titlePatternBlock: { enabled: false },
-        sensitiveInfoInBody: { enabled: false },
-        branchUpToDate: { enabled: true },
-      },
-    };
-
-    await evaluatePullRequest(context, pr, config);
-
-    expect(context.octokit.rest.repos.compareCommits).toHaveBeenCalledWith(
-      expect.objectContaining({ base: "main", head: "forker:feature" })
-    );
   });
 });
 

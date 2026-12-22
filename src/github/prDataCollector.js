@@ -1,18 +1,6 @@
 const { RULE_CATALOG } = require("../engine/ruleCatalog");
 const { asNumber, isEnabled } = require("../engine/helpers");
 
-function qualifyRef(side, baseOwner) {
-  const ref = side && side.ref ? side.ref : "";
-  const ownerLogin =
-    side && side.repo && side.repo.owner && side.repo.owner.login ? side.repo.owner.login : baseOwner;
-
-  if (!ownerLogin || ownerLogin === baseOwner) {
-    return ref;
-  }
-
-  return `${ownerLogin}:${ref}`;
-}
-
 function getRequiredDataKinds(checks) {
   const required = new Set();
 
@@ -63,8 +51,9 @@ async function collectPullRequestData(context, pr, config) {
       ? octokit.rest.repos.compareCommits({
           owner,
           repo,
-          base: qualifyRef(pr.base, owner),
-          head: qualifyRef(pr.head, owner),
+          base: pr.base.ref,
+          // The commit, not `owner:branch`: that form is a 404 once a fork is deleted.
+          head: pr.head.sha,
           // behind_by is in the response metadata; we don't need the commit list.
           per_page: 1,
         })
