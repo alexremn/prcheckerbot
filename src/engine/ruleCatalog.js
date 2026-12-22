@@ -5,6 +5,7 @@ const {
   getCommitSubject,
   interpolate,
   lowerCaseKeys,
+  startsWithPrefix,
   stripHtmlComments,
   toLowerStringArray,
 } = require("./helpers");
@@ -215,7 +216,7 @@ const RULE_CATALOG = {
 
   mergeCommits: createCommitPatternRule({
     checkName: "mergeCommits",
-    fallbackPattern: /^merge (branch|pull request)/i,
+    fallbackPattern: /^merge (remote-tracking )?(branch|pull request)/i,
     defaultMessage: "❌ Please rebase to remove merge commits in this PR",
   }),
 
@@ -250,7 +251,7 @@ const RULE_CATALOG = {
           return true;
         }
 
-        return disallowedPrefixes.some((prefix) => normalized.startsWith(prefix));
+        return disallowedPrefixes.some((prefix) => startsWithPrefix(normalized, prefix));
       });
 
       if (hasBadCommit) {
@@ -308,6 +309,10 @@ const RULE_CATALOG = {
         .filter(Boolean);
 
       const blockedFile = data.files.find((file) => {
+        // Deleting a leaked file is the fix, not the problem.
+        if (file.status === "removed") {
+          return false;
+        }
         const filename = String(file.filename || "").toLowerCase();
         return (
           blockedExtensions.some((ext) => filename.endsWith(ext)) ||

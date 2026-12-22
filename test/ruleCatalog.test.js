@@ -162,6 +162,21 @@ describe("commit message rules", () => {
     expect(runRule("mergeCommits", { data }).failures).toHaveLength(1);
   });
 
+  test("the default mergeCommits pattern catches every merge message git generates", () => {
+    const check = require("../config/default.json").checks.mergeCommits;
+
+    for (const message of [
+      "Merge branch 'main' into feature",
+      "Merge branches 'a' and 'b' into feature",
+      "Merge remote-tracking branch 'origin/main' into feature",
+      "Merge pull request #7 from acme/feature",
+    ]) {
+      expect(runRule("mergeCommits", { data: commits(message) }).failures).toHaveLength(1);
+      expect(runRule("mergeCommits", { check, data: commits(message) }).failures).toHaveLength(1);
+    }
+    expect(runRule("mergeCommits", { check, data: commits("Merge the two label parsers") }).failures).toEqual([]);
+  });
+
   test("fixupCommits fails on fixup commit", () => {
     const data = commits("fixup! earlier change");
     expect(runRule("fixupCommits", { data }).failures).toHaveLength(1);
@@ -189,6 +204,26 @@ describe("meaningfulCommitMessages", () => {
   ])("fails on %s", (_label, message) => {
     const data = { commits: [{ commit: { message } }] };
     expect(runRule("meaningfulCommitMessages", { check, data }).failures).toHaveLength(1);
+  });
+
+  test.each(["Template rendering for reports", "Temperature sensor support"])(
+    "does not mistake a longer word for a disallowed prefix: %s",
+    (message) => {
+      const data = { commits: [{ commit: { message } }] };
+      expect(runRule("meaningfulCommitMessages", { check, data }).failures).toHaveLength(0);
+    }
+  );
+
+  test("the default rules accept a Conventional Commits test: subject", () => {
+    const defaults = require("../config/default.json").checks.meaningfulCommitMessages;
+    const data = { commits: [{ commit: { message: "test: cover the config parser" } }] };
+    expect(runRule("meaningfulCommitMessages", { check: defaults, data }).failures).toEqual([]);
+  });
+
+  test("matches a prefix that ends in punctuation against any following text", () => {
+    const data = { commits: [{ commit: { message: "[skip]work in the parser" } }] };
+    const result = runRule("meaningfulCommitMessages", { check: { disallowedPrefixes: ["[skip]"] }, data });
+    expect(result.failures).toHaveLength(1);
   });
 
   test("passes meaningful subject", () => {
@@ -237,6 +272,11 @@ describe("sensitiveFiles", () => {
     expect(
       runRule("sensitiveFiles", { check, data: { files: [{ filename: ".env.example" }] } }).failures
     ).toHaveLength(0);
+  });
+
+  test("allows a pull request that deletes a sensitive file", () => {
+    const data = { files: [{ filename: "certs/server.pem", status: "removed" }] };
+    expect(runRule("sensitiveFiles", { check, data }).failures).toHaveLength(0);
   });
 
   test("passes clean file list", () => {

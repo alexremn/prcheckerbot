@@ -143,6 +143,15 @@ describe("stripHtmlComments", () => {
     expect(stripHtmlComments("<!--\nline1\nline2\n-->after")).toBe("after");
   });
 
+  // GitHub hides the rest of the text only when the unclosed comment starts a line.
+  test("removes an unclosed comment that starts a line, through to the end", () => {
+    expect(stripHtmlComments("<!-- a -->intro\n<!-- describe\nyour change")).toBe("intro\n");
+  });
+
+  test("keeps text that merely mentions the comment marker", () => {
+    expect(stripHtmlComments("`<!--` is now parsed")).toBe("`<!--` is now parsed");
+  });
+
   test("returns empty string for non-strings", () => {
     expect(stripHtmlComments(null)).toBe("");
   });
