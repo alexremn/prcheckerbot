@@ -71,6 +71,16 @@ function countCurrentApprovals(reviews) {
   return Array.from(latestByReviewer.values()).filter((state) => state === "APPROVED").length;
 }
 
+// "temp" matches "temp: try this" but not "template": a prefix that ends in a
+// letter or digit has to end where the word ends.
+function startsWithPrefix(text, prefix) {
+  if (!text.startsWith(prefix)) {
+    return false;
+  }
+
+  return !(/\w$/.test(prefix) && /^\w/.test(text.slice(prefix.length)));
+}
+
 function lowerCaseKeys(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return {};
@@ -84,7 +94,14 @@ function stripHtmlComments(text) {
     return "";
   }
 
-  return text.replace(/<!--[\s\S]*?-->/g, "");
+  // Split at the last "-->": every "<!--" before it has an end, which keeps the lazy
+  // match linear, and one after it is unclosed and hides the rest if it starts a line.
+  const lastClose = text.lastIndexOf("-->");
+  const closedEnd = lastClose === -1 ? 0 : lastClose + 3;
+  return (
+    text.slice(0, closedEnd).replace(/<!--[\s\S]*?-->/g, "") +
+    text.slice(closedEnd).replace(/^ {0,3}<!--[\s\S]*/m, "")
+  );
 }
 
 module.exports = {
@@ -95,6 +112,7 @@ module.exports = {
   interpolate,
   isEnabled,
   lowerCaseKeys,
+  startsWithPrefix,
   stripHtmlComments,
   toLowerStringArray,
 };

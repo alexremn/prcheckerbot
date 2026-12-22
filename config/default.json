@@ -76,7 +76,7 @@
     },
     "mergeCommits": {
       "enabled": true,
-      "pattern": "^merge (branch|pull request)",
+      "pattern": "^merge (remote-tracking )?(branch|pull request)",
       "flags": "i",
       "message": "❌ Please rebase to remove merge commits in this PR"
     },
@@ -90,7 +90,7 @@
       "enabled": true,
       "minSubjectLength": 11,
       "disallowedExactSubjects": ["fix", "update", "change", "add", "remove", "wip"],
-      "disallowedPrefixes": ["temp", "temporary", "test", "testing"],
+      "disallowedPrefixes": ["temp", "temporary", "testing"],
       "message": "❌ Contains commits with non-meaningful messages (too short, generic, or temporary)"
     },
     "branchUpToDate": {
