@@ -20,7 +20,7 @@ Both modes share the same rule engine and the same config schema.
 - Custom config file path via env var
 - Rich PR checks: labels, title/body, reviews, commits, branch freshness, and security
 - GitHub Check Run output directly on PRs
-- GitHub Actions for manual release creation and Docker Hub publishing
+- Tag-driven releases: GitHub Release, Docker Hub image and Helm chart
 
 ## Default Config
 
@@ -44,6 +44,9 @@ You can start from `config/custom.example.json`.
 > **Merge semantics:** objects are deep-merged, **arrays are replaced**. If you override
 > `blockedLabels.labels` you must list every label you want — the defaults are not concatenated.
 > Custom path is resolved against `process.cwd()`; in containers this is the `WORKDIR`.
+>
+> A value of the wrong type (`"required": "2"`, `"minApprovals": false`) is ignored with a
+> warning in the log, and the default stays. To turn a check off, use `"enabled": false`.
 
 Example override:
 
@@ -87,6 +90,8 @@ All checks below support `enabled: true|false` and additional options from `conf
 - `blockedReviewLabels`: labels that block review status (for example product review needed)
 - `requiredLabels`: required label groups (`anyOf`)
 - `minApprovals`: minimum number of active APPROVED reviews
+  - Counts every reviewer, with or without write access. On a public repository anyone can
+    approve, so rely on branch protection there.
 - `baseBranchAllowed`: allowed target branches
 - `bigPrWarning`: warning threshold for changed lines
 - `wipCommitMessages`: regex for blocked commit messages
@@ -94,10 +99,13 @@ All checks below support `enabled: true|false` and additional options from `conf
 - `fixupCommits`: regex for blocked `fixup!/squash!` commits
 - `meaningfulCommitMessages`: minimum commit subject length + disallowed subjects/prefixes
 - `branchUpToDate`: max commits behind base branch
-- `sensitiveFiles`: blocked file extensions
-- `sensitiveInfoInBody`: regex for sensitive data patterns in PR body
+- `sensitiveFiles`: blocked file extensions and path patterns (deleted files are allowed)
+- `sensitiveInfoInBody`: regex for sensitive data patterns in PR title and body
   - Pattern-based — may false-positive on PR bodies that mention `password:` / `token:` in prose.
     Disable per repo via `"sensitiveInfoInBody": { "enabled": false }` or tighten the regex.
+
+GitHub's API returns at most 250 commits and 3,000 files per pull request. Checks on commits
+and files do not see anything beyond that.
 
 Additional config sections:
 
@@ -183,6 +191,8 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      # Only needed for config-path: the file is read from the workspace.
+      - uses: actions/checkout@v7
       - uses: alexremn/prcheckerbot@v1
         with:
           # All inputs are optional.
@@ -240,6 +250,10 @@ docker run -d \
   prcheckerbot
 ```
 
+The container starts as root, as GitHub requires of Docker actions, and the server switches
+to the unprivileged `node` user before it does anything else. If you drop capabilities or
+require a non-root container, start it as that user: `--user 1000:1000`.
+
 ## GitHub Actions
 
 ### Release on Tag Push
@@ -257,26 +271,30 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The `Release` workflow creates the GitHub Release, which in turn triggers
-`Publish Docker Image` to build and push the container.
+When the `Release` workflow succeeds, it triggers the Docker Hub and Helm chart workflows.
 
 ### Docker Hub Publish on Release
 
 Workflow: `.github/workflows/publish-docker.yml`
 
-- Trigger: `release.published`
+- Trigger: the `Release` workflow completing successfully
 - Builds `.docker/Dockerfile`
-- Pushes multi-arch image (`linux/amd64`, `linux/arm64`)
+- Pushes multi-arch image (`linux/amd64`, `linux/arm64`) as `:X.Y.Z`, and as `:latest` unless
+  the tag is a prerelease
 
 Required repository secrets:
 
 - `DOCKERHUB_USERNAME`
 - `DOCKERHUB_TOKEN`
 
-Optional repository variable:
+The image is pushed to `<DOCKERHUB_USERNAME>/prcheckerbot`.
 
-- `DOCKERHUB_REPOSITORY` (example: `your-org/prcheckerbot`)
-  - If not set, defaults to `<DOCKERHUB_USERNAME>/prcheckerbot`
+### Helm Chart Publish on Release
+
+Workflow: `.github/workflows/helm-release.yml`
+
+- Trigger: the `Release` workflow completing successfully
+- Pushes the chart to `oci://ghcr.io/alexremn/prcheckerbot-chart/prcheckerbot`
 
 ## Open Source Readiness
 
