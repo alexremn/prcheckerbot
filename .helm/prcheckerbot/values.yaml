@@ -52,6 +52,11 @@ prcheckerbot:
     initialDelaySeconds: 1
     periodSeconds: 15
     failureThreshold: 10
+    # Not ready until the config is loaded and the webhook handlers are registered.
+    readiness:
+      path: /readyz
+      periodSeconds: 5
+      failureThreshold: 3
 
   securityContext:
     pod:
