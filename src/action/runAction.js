@@ -1,19 +1,26 @@
 const fs = require("node:fs");
+const path = require("node:path");
 const { Octokit } = require("@octokit/rest");
 const { retry } = require("@octokit/plugin-retry");
 
 const OctokitWithRetry = Octokit.plugin(retry);
 
-const { loadConfig } = require("../config");
+const { loadConfig, loadDefaultConfig, mergeConfig } = require("../config");
 const { evaluatePullRequest } = require("../engine/evaluatePullRequest");
 const { loadPullRequest } = require("../github/loadPullRequest");
-const { publishCheckRun, publishErrorCheckRun } = require("../github/publishCheckRun");
+const {
+  publishCheckRun,
+  publishErrorCheckRun,
+  publishMergeGroupCheckRun,
+} = require("../github/publishCheckRun");
+const { readRepoConfig } = require("../github/repoConfig");
 const { buildActionContext, createConsoleLogger } = require("./buildActionContext");
 
 const SUPPORTED_EVENTS = new Set([
   "pull_request",
   "pull_request_target",
   "pull_request_review",
+  "merge_group",
 ]);
 
 function readEnv(name) {
@@ -34,6 +41,28 @@ function applyConfigPathOverride() {
   if (configPath) {
     process.env.PR_CHECKER_CONFIG_PATH = configPath;
   }
+}
+
+// The workspace holds the pull request's own files, so the config file in it can be
+// edited by the author to switch the rules off. The base branch has the real one.
+async function loadActionConfig(context, baseRef, log) {
+  const configPath = readEnv("INPUT_CONFIG_PATH");
+  const repoPath = configPath && path.relative(process.cwd(), path.resolve(configPath)).split(path.sep).join("/");
+
+  if (repoPath && !repoPath.startsWith("../")) {
+    const fromRepo = await readRepoConfig(context, baseRef, repoPath);
+    if (fromRepo) {
+      log.info(`Using config ${repoPath} from the repository, not from the pull request`);
+      return mergeConfig(loadDefaultConfig(), fromRepo, log);
+    }
+    log.warn(
+      `Config ${repoPath} is not on the base or the default branch yet — ` +
+        "using the copy in the workspace, which this pull request can change"
+    );
+  }
+
+  applyConfigPathOverride();
+  return loadConfig(log);
 }
 
 function withCheckRunNameOverride(config) {
@@ -70,7 +99,9 @@ function writeStepSummary(results) {
   const { failures, warnings } = results;
   let body = "# PR Checker\n\n";
 
-  if (failures.length === 0 && warnings.length === 0) {
+  if (results.skipped) {
+    body += `Skipped: ${results.skipped}.\n`;
+  } else if (failures.length === 0 && warnings.length === 0) {
     body += "✅ All PR checks passed.\n";
   } else {
     if (failures.length > 0) {
@@ -132,10 +163,15 @@ async function runAction() {
   }
   const octokit = new OctokitWithRetry({ auth: token, userAgent: "github-prchecker-action" });
 
-  applyConfigPathOverride();
-  const config = withCheckRunNameOverride(loadConfig(log));
-
   const context = buildActionContext({ octokit, log, owner, repo, payload });
+
+  if (eventName === "merge_group") {
+    const { base_sha: baseSha, head_sha: headSha } = payload.merge_group;
+    const config = withCheckRunNameOverride(await loadActionConfig(context, baseSha, log));
+    await publishMergeGroupCheckRun(context, headSha, config);
+    writeOutputs({ failures: [], warnings: [] });
+    return;
+  }
 
   let pr = payload.pull_request;
   if (!pr) {
@@ -144,11 +180,14 @@ async function runAction() {
 
   const failOnFailure = parseBool(readEnv("INPUT_FAIL_ON_FAILURE"), true);
 
+  // Until the config is loaded, only the name from the input is known.
+  let config = withCheckRunNameOverride({});
   let results;
   try {
     // The event file is a snapshot, and re-running a workflow replays the old one:
     // a label added since then would never be seen.
     pr = await loadPullRequest(context, pr.number);
+    config = withCheckRunNameOverride(await loadActionConfig(context, pr.base.ref, log));
     results = await evaluatePullRequest(context, pr, config);
   } catch (error) {
     log.error({ err: error }, `Evaluation failed for PR #${pr.number}`);
@@ -192,6 +231,7 @@ async function runAction() {
 module.exports = {
   SUPPORTED_EVENTS,
   applyConfigPathOverride,
+  loadActionConfig,
   parseBool,
   runAction,
   withCheckRunNameOverride,

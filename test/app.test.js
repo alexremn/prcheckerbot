@@ -26,8 +26,31 @@ function captureReadiness() {
   return captured;
 }
 
+const ORIGINAL_SECRET = process.env.WEBHOOK_SECRET;
+
+beforeEach(() => {
+  process.env.WEBHOOK_SECRET = "test-secret";
+});
+
 afterEach(() => {
   jest.resetAllMocks();
+  if (ORIGINAL_SECRET === undefined) delete process.env.WEBHOOK_SECRET;
+  else process.env.WEBHOOK_SECRET = ORIGINAL_SECRET;
+});
+
+describe("webhook secret", () => {
+  // Probot replaces an empty secret with the public value "development".
+  test.each([["unset", undefined], ["empty", ""], ["blank", "  "]])(
+    "refuses to load when it is %s",
+    (_label, value) => {
+      if (value === undefined) delete process.env.WEBHOOK_SECRET;
+      else process.env.WEBHOOK_SECRET = value;
+
+      expect(() => app(makeApp())).toThrow(/WEBHOOK_SECRET/);
+
+      expect(registerWebhookHandlers).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("app", () => {

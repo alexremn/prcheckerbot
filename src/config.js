@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { RULE_CATALOG } = require("./engine/ruleCatalog");
+const { COMMON_CONFIG_KEYS, RULE_CATALOG } = require("./engine/ruleCatalog");
 
 const CONFIG_ENV_VAR = "PR_CHECKER_CONFIG_PATH";
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, "../config/default.json");
@@ -10,7 +10,7 @@ const DEFAULT_CONFIG_PATH = path.resolve(__dirname, "../config/default.json");
 const UNSAFE_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 // Top-level config keys that are not checks but are still valid.
-const KNOWN_ROOT_KEYS = new Set(["checkRun", "api", "checks"]);
+const KNOWN_ROOT_KEYS = new Set(["checkRun", "api", "checks", "repoConfigPath", "exemptions"]);
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -109,6 +109,7 @@ function validateChecksConfig(config, log) {
   }
 
   const checks = isPlainObject(config.checks) ? config.checks : {};
+  validateRequiredLabelGroups(checks.requiredLabels?.groups, log);
 
   for (const [checkName, checkConfig] of Object.entries(checks)) {
     const rule = RULE_CATALOG[checkName];
@@ -117,17 +118,44 @@ function validateChecksConfig(config, log) {
       continue;
     }
 
-    const knownKeys = new Set(rule.configKeys);
+    const knownKeys = new Set([...COMMON_CONFIG_KEYS, ...rule.configKeys]);
     for (const optionKey of Object.keys(checkConfig)) {
       if (!knownKeys.has(optionKey)) {
         logWarn(log, `Unknown option "checks.${checkName}.${optionKey}" — ignored (typo?)`);
       }
     }
+
+    const { severity } = checkConfig;
+    if (severity !== undefined && severity !== "error" && severity !== "warning") {
+      logWarn(log, `"checks.${checkName}.severity" must be "error" or "warning" — using "error"`);
+    }
   }
 }
 
+// A group without labels asks for nothing, so the gate it was meant to be is open.
+function validateRequiredLabelGroups(groups, log) {
+  for (const [index, group] of (groups || []).entries()) {
+    const anyOf = isPlainObject(group) ? group.anyOf : undefined;
+    if (!Array.isArray(anyOf) || anyOf.length === 0) {
+      logWarn(log, `"checks.requiredLabels.groups[${index}].anyOf" must be a list of labels — the group is ignored`);
+    }
+  }
+}
+
+function mergeConfig(base, override, log) {
+  const merged = deepMerge(base, override, (keyPath, expected, actual) => {
+    logWarn(log, `"${keyPath}" must be of type ${expected}, not ${actual} — keeping the default`);
+  });
+  validateChecksConfig(merged, log);
+  return merged;
+}
+
+function loadDefaultConfig() {
+  return parseJsonFile(DEFAULT_CONFIG_PATH, "default");
+}
+
 function loadConfig(log) {
-  const defaultConfig = parseJsonFile(DEFAULT_CONFIG_PATH, "default");
+  const defaultConfig = loadDefaultConfig();
   const customPath = process.env[CONFIG_ENV_VAR];
 
   if (!customPath) {
@@ -140,11 +168,7 @@ function loadConfig(log) {
   const customConfig = parseJsonFile(resolvedCustomPath, "custom");
 
   logInfo(log, `Using custom config: ${resolvedCustomPath}`);
-  const merged = deepMerge(defaultConfig, customConfig, (keyPath, expected, actual) => {
-    logWarn(log, `"${keyPath}" must be of type ${expected}, not ${actual} — keeping the default`);
-  });
-  validateChecksConfig(merged, log);
-  return merged;
+  return mergeConfig(defaultConfig, customConfig, log);
 }
 
 module.exports = {
@@ -152,5 +176,7 @@ module.exports = {
   DEFAULT_CONFIG_PATH,
   deepMerge,
   loadConfig,
+  loadDefaultConfig,
+  mergeConfig,
   validateChecksConfig,
 };

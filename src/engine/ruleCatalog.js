@@ -1,3 +1,4 @@
+const defaultChecks = require("../../config/default.json").checks;
 const {
   asNumber,
   compileRegex,
@@ -6,11 +7,17 @@ const {
   interpolate,
   lowerCaseKeys,
   startsWithPrefix,
-  stripHtmlComments,
+  stripTemplate,
   toLowerStringArray,
 } = require("./helpers");
 
 const EMPTY_RESULT = { failures: [], warnings: [] };
+
+// Options that work on every rule. See evaluatePullRequest for `severity`.
+const COMMON_CONFIG_KEYS = ["enabled", "severity"];
+
+// A pull request can hold thousands of files, and a check run summary has a size limit.
+const MAX_LISTED_FILES = 20;
 
 function withFailure(message) {
   return { failures: [message], warnings: [] };
@@ -23,7 +30,7 @@ function withWarning(message) {
 function createBlockedLabelsRule(defaultFallbackMessage) {
   return {
     requiredData: [],
-    configKeys: ["enabled", "labels", "messages", "fallbackMessage"],
+    configKeys: ["labels", "messages", "fallbackMessage"],
     run({ check, derived }) {
       const labels = toLowerStringArray(check.labels);
       const messages = lowerCaseKeys(check.messages);
@@ -41,7 +48,7 @@ function createBlockedLabelsRule(defaultFallbackMessage) {
 function createCommitPatternRule({ checkName, fallbackPattern, defaultMessage }) {
   return {
     requiredData: ["commits"],
-    configKeys: ["enabled", "pattern", "flags", "message"],
+    configKeys: ["pattern", "flags", "message"],
     run({ check, data, context }) {
       const regex = compileRegex({
         checkName,
@@ -67,10 +74,17 @@ function createCommitPatternRule({ checkName, fallbackPattern, defaultMessage })
   };
 }
 
+const MERGE_COMMITS_MESSAGE = "❌ Please rebase to remove merge commits in this PR";
+const mergeCommitPatternRule = createCommitPatternRule({
+  checkName: "mergeCommits",
+  fallbackPattern: /^merge (remote-tracking )?(branch|pull request)/i,
+  defaultMessage: MERGE_COMMITS_MESSAGE,
+});
+
 const RULE_CATALOG = {
   labelsRequired: {
     requiredData: [],
-    configKeys: ["enabled", "minCount", "message"],
+    configKeys: ["minCount", "message"],
     run({ check, derived }) {
       const minCount = asNumber(check.minCount, 1);
       if (derived.labels.length < minCount) {
@@ -84,7 +98,7 @@ const RULE_CATALOG = {
 
   titlePatternBlock: {
     requiredData: [],
-    configKeys: ["enabled", "pattern", "flags", "message"],
+    configKeys: ["pattern", "flags", "message"],
     run({ check, derived, context }) {
       const regex = compileRegex({
         checkName: "titlePatternBlock",
@@ -104,12 +118,10 @@ const RULE_CATALOG = {
 
   descriptionRequired: {
     requiredData: [],
-    configKeys: ["enabled", "minLength", "message"],
+    configKeys: ["minLength", "message"],
     run({ check, derived }) {
       const minLength = asNumber(check.minLength, 5);
-      // PR-template boilerplate lives in HTML comments; whitespace is not a summary.
-      const meaningfulBody = stripHtmlComments(derived.body).trim();
-      if (meaningfulBody.length < minLength) {
+      if (stripTemplate(derived.body).length < minLength) {
         return withFailure(
           check.message || "❌ Please provide a meaningful summary in the Pull Request description"
         );
@@ -122,7 +134,7 @@ const RULE_CATALOG = {
 
   requiredLabels: {
     requiredData: [],
-    configKeys: ["enabled", "groups"],
+    configKeys: ["groups"],
     run({ check, derived }) {
       const groups = Array.isArray(check.groups) ? check.groups : [];
       const failures = [];
@@ -145,7 +157,7 @@ const RULE_CATALOG = {
 
   minApprovals: {
     requiredData: ["reviews"],
-    configKeys: ["enabled", "required", "message"],
+    configKeys: ["required", "message"],
     run({ check, data }) {
       const required = asNumber(check.required, 1);
       const current = countCurrentApprovals(data.reviews);
@@ -162,7 +174,7 @@ const RULE_CATALOG = {
 
   baseBranchAllowed: {
     requiredData: [],
-    configKeys: ["enabled", "allowed", "message"],
+    configKeys: ["allowed", "message"],
     run({ check, derived, pr }) {
       const allowed = toLowerStringArray(check.allowed);
       if (allowed.length === 0) {
@@ -187,7 +199,7 @@ const RULE_CATALOG = {
 
   bigPrWarning: {
     requiredData: [],
-    configKeys: ["enabled", "maxChanges", "message"],
+    configKeys: ["maxChanges", "message"],
     run({ check, derived, pr }) {
       const maxChanges = asNumber(check.maxChanges, 500);
       if (derived.totalChanges > maxChanges) {
@@ -214,11 +226,21 @@ const RULE_CATALOG = {
     defaultMessage: "❌ PR is a Work in Progress (commit message contains 'WIP')",
   }),
 
-  mergeCommits: createCommitPatternRule({
-    checkName: "mergeCommits",
-    fallbackPattern: /^merge (remote-tracking )?(branch|pull request)/i,
-    defaultMessage: "❌ Please rebase to remove merge commits in this PR",
-  }),
+  mergeCommits: {
+    ...mergeCommitPatternRule,
+    run(args) {
+      const { check, data } = args;
+      const parentsKnown = data.commits.every((commit) => commit && Array.isArray(commit.parents));
+      // A merge commit has two parents, whatever its message says. A pattern in the
+      // config is a deliberate choice and still wins.
+      if (check.pattern || !parentsKnown) {
+        return mergeCommitPatternRule.run(args);
+      }
+      return data.commits.some((commit) => commit.parents.length > 1)
+        ? withFailure(check.message || MERGE_COMMITS_MESSAGE)
+        : EMPTY_RESULT;
+    },
+  },
 
   fixupCommits: createCommitPatternRule({
     checkName: "fixupCommits",
@@ -228,7 +250,7 @@ const RULE_CATALOG = {
 
   meaningfulCommitMessages: {
     requiredData: ["commits"],
-    configKeys: ["enabled", "minSubjectLength", "disallowedExactSubjects", "disallowedPrefixes", "message"],
+    configKeys: ["minSubjectLength", "disallowedExactSubjects", "disallowedPrefixes", "message"],
     run({ check, data }) {
       const minSubjectLength = asNumber(check.minSubjectLength, 11);
       const disallowedExact = toLowerStringArray(check.disallowedExactSubjects);
@@ -267,7 +289,7 @@ const RULE_CATALOG = {
 
   branchUpToDate: {
     requiredData: ["compare"],
-    configKeys: ["enabled", "maxCommitsBehind", "message"],
+    configKeys: ["maxCommitsBehind", "message"],
     run({ check, data, pr }) {
       const maxBehind = asNumber(check.maxCommitsBehind, 5);
       const commitsBehind =
@@ -293,7 +315,7 @@ const RULE_CATALOG = {
 
   sensitiveFiles: {
     requiredData: ["files"],
-    configKeys: ["enabled", "blockedExtensions", "blockedPatterns", "message"],
+    configKeys: ["blockedExtensions", "blockedPatterns", "message"],
     run({ check, data, context }) {
       const blockedExtensions = toLowerStringArray(check.blockedExtensions);
       const blockedPatterns = (Array.isArray(check.blockedPatterns) ? check.blockedPatterns : [])
@@ -308,7 +330,7 @@ const RULE_CATALOG = {
         )
         .filter(Boolean);
 
-      const blockedFile = data.files.find((file) => {
+      const blockedFiles = data.files.filter((file) => {
         // Deleting a leaked file is the fix, not the problem.
         if (file.status === "removed") {
           return false;
@@ -320,9 +342,12 @@ const RULE_CATALOG = {
         );
       });
 
-      if (blockedFile) {
+      if (blockedFiles.length > 0) {
         const template = check.message || "❌ PR contains potentially sensitive file: {filename}";
-        return withFailure(interpolate(template, { filename: blockedFile.filename }));
+        const hidden = blockedFiles.length - MAX_LISTED_FILES;
+        const names = blockedFiles.slice(0, MAX_LISTED_FILES).map((file) => file.filename);
+        const filename = names.join(", ") + (hidden > 0 ? ` and ${hidden} more` : "");
+        return withFailure(interpolate(template, { filename }));
       }
 
       return EMPTY_RESULT;
@@ -331,14 +356,13 @@ const RULE_CATALOG = {
 
   sensitiveInfoInBody: {
     requiredData: [],
-    configKeys: ["enabled", "pattern", "flags", "message"],
+    configKeys: ["pattern", "flags", "message"],
     run({ check, derived, context }) {
       const regex = compileRegex({
         checkName: "sensitiveInfoInBody",
         pattern: check.pattern,
         flags: check.flags,
-        fallback:
-          /(password|secret|token|api_key|apikey|private_key)\s*[:=]\s*['"]?[a-zA-Z0-9+/=]{10,}/i,
+        fallback: new RegExp(defaultChecks.sensitiveInfoInBody.pattern, "i"),
         logger: context.log,
       });
 
@@ -354,5 +378,6 @@ const RULE_CATALOG = {
 };
 
 module.exports = {
+  COMMON_CONFIG_KEYS,
   RULE_CATALOG,
 };

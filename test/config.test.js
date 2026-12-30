@@ -295,3 +295,17 @@ describe("loadConfig with values of the wrong type", () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 });
+
+describe("settings that would silently open a gate", () => {
+  test.each([
+    ["a label group without labels", { requiredLabels: { groups: [{ message: "QA" }] } }, /groups\[0\]\.anyOf/],
+    ["a label group with a text instead of a list", { requiredLabels: { groups: [{ anyOf: "qa passed" }] } }, /groups\[0\]\.anyOf/],
+    ["an unknown severity", { labelsRequired: { severity: "warn" } }, /severity/],
+  ])("warns about %s", (_label, checks, expected) => {
+    const log = { warn: jest.fn() };
+
+    validateChecksConfig({ checks }, log);
+
+    expect(log.warn).toHaveBeenCalledWith(expect.stringMatching(expected));
+  });
+});

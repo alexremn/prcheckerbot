@@ -21,6 +21,7 @@ function makePr(overrides = {}) {
     number: 7,
     title: "Add feature",
     html_url: "https://github.com/acme/widgets/pull/7",
+    base: { ref: "main" },
     head: { sha: "abc123" },
     ...overrides,
   };
@@ -223,5 +224,47 @@ describe("runPrValidation when evaluation fails", () => {
       "Failed to publish error check run for PR #7"
     );
     expect(publishCheckRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("runPrValidation with events that overlap", () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  test("publishes the newest state last, and runs once for all events that arrived meanwhile", async () => {
+    const first = deferred();
+    const old = { failures: ["old"], warnings: [] };
+    const current = { failures: [], warnings: [] };
+    evaluatePullRequest.mockReturnValueOnce(first.promise).mockResolvedValue(current);
+
+    const runs = [1, 2, 3].map(() => runPrValidation(makeContext(), makePr(), config));
+    first.resolve(old);
+    await Promise.all(runs);
+
+    expect(publishCheckRun.mock.calls.map((call) => call[2])).toEqual([old, current]);
+  });
+
+  test("different pull requests do not wait for each other", async () => {
+    const blocked = deferred();
+    evaluatePullRequest.mockReturnValueOnce(blocked.promise).mockResolvedValue({ failures: [], warnings: [] });
+    const first = runPrValidation(makeContext(), makePr({ number: 1 }), config);
+
+    await runPrValidation(makeContext(), makePr({ number: 2 }), config);
+
+    expect(publishCheckRun).toHaveBeenCalledTimes(1);
+    blocked.resolve({ failures: [], warnings: [] });
+    await first;
+  });
+
+  test("a failed publish does not cancel the run that follows it", async () => {
+    evaluatePullRequest.mockResolvedValue({ failures: [], warnings: [] });
+    publishCheckRun.mockRejectedValueOnce(new Error("502"));
+
+    await Promise.all([1, 2].map(() => runPrValidation(makeContext(), makePr(), config)));
+
+    expect(publishCheckRun).toHaveBeenCalledTimes(2);
   });
 });
