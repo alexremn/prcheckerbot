@@ -5,6 +5,11 @@
   "api": {
     "listPerPage": 100
   },
+  "repoConfigPath": "",
+  "exemptions": {
+    "drafts": false,
+    "authors": []
+  },
   "checks": {
     "labelsRequired": {
       "enabled": true,
@@ -41,7 +46,7 @@
       "fallbackMessage": "❌ PR has blocking review label: {label}"
     },
     "requiredLabels": {
-      "enabled": true,
+      "enabled": false,
       "groups": [
         {
           "anyOf": ["review passed", "code review passed"],
@@ -76,8 +81,6 @@
     },
     "mergeCommits": {
       "enabled": true,
-      "pattern": "^merge (remote-tracking )?(branch|pull request)",
-      "flags": "i",
       "message": "❌ Please rebase to remove merge commits in this PR"
     },
     "fixupCommits": {
@@ -100,18 +103,18 @@
     },
     "sensitiveFiles": {
       "enabled": true,
-      "blockedExtensions": [".env", ".key", ".pem", ".p12", ".pfx"],
+      "blockedExtensions": [".env", ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".ppk", ".tfstate"],
       "blockedPatterns": [
         "(^|/)id_(rsa|dsa|ecdsa|ed25519)$",
         "(^|/)\\.(npmrc|netrc)$",
         "(^|/)credentials(\\.json)?$",
-        "(^|/)\\.env(?!\\.example$)(\\..+)?$"
+        "(^|/)\\.env(?!\\.(example|sample|template|dist)$)(\\..+)?$"
       ],
       "message": "❌ PR contains potentially sensitive file: {filename}"
     },
     "sensitiveInfoInBody": {
       "enabled": true,
-      "pattern": "(password|secret|token|api_key|apikey|private_key)\\s*[:=]\\s*['\"]?[a-zA-Z0-9+/=]{10,}",
+      "pattern": "\\b(gh[pousr]_[a-z0-9]{36,}|github_pat_\\w{22,}|glpat-[\\w-]{20,}|xox[abeoprs]-[\\w-]{10,}|sk_live_\\w{16,}|npm_[a-z0-9]{36}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[\\w-]{35})\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|(password|passwd|secret|token|api[_-]?key|private[_-]?key)[\\\"']?\\s*[:=]\\s*[\\\"']?(?!https?:)(?=[^\\s\\\"']{0,200}\\d)[^\\s\\\"'<>{}$*]{8}",
       "flags": "i",
       "message": "❌ PR description may contain sensitive information (passwords, secrets, tokens)"
     }

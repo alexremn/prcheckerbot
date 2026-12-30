@@ -3,6 +3,7 @@ const {
   getCheckRunName,
   publishCheckRun,
   publishErrorCheckRun,
+  publishMergeGroupCheckRun,
 } = require("../src/github/publishCheckRun");
 
 describe("getCheckRunName", () => {
@@ -162,5 +163,53 @@ describe("publishErrorCheckRun message fallback", () => {
 
   test("stringifies an Error whose message is empty", async () => {
     expect(await errorSummaryFor(new Error(""))).toContain("Error");
+  });
+});
+
+describe("check run output", () => {
+  const created = (context) => context.octokit.rest.checks.create.mock.calls[0][0];
+
+  test("lists each problem as its own item and names the rules that passed", async () => {
+    const context = makeContext();
+
+    await publishCheckRun(context, pr, { failures: ["❌ a", "❌ b"], warnings: [], passed: ["labelsRequired"] }, {});
+
+    expect(created(context).output.summary).toContain("- ❌ a\n- ❌ b");
+    expect(created(context).output.text).toContain("Passed: labelsRequired");
+  });
+
+  test("shows a skipped pull request as neutral, with the reason", async () => {
+    const context = makeContext();
+
+    await publishCheckRun(context, pr, { failures: [], warnings: [], skipped: "author bot is exempt" }, {});
+
+    expect(created(context)).toMatchObject({ conclusion: "neutral", output: { title: "Skipped: author bot is exempt" } });
+  });
+
+  // The check run belongs to the commit: a draft from the same branch into another base
+  // would otherwise turn a failing pull request green.
+  test("publishes nothing for a skipped draft", async () => {
+    const context = makeContext();
+
+    await publishCheckRun(context, { ...pr, draft: true }, { failures: [], warnings: [], skipped: "draft pull request" }, {});
+
+    expect(context.octokit.rest.checks.create).not.toHaveBeenCalled();
+  });
+
+  // GitHub answers 422 to a longer summary, and the PR would get no verdict.
+  test("keeps the summary within GitHub's limit", async () => {
+    const context = makeContext();
+
+    await publishCheckRun(context, pr, { failures: ["x".repeat(70000)], warnings: [] }, {});
+
+    expect(created(context).output.summary.length).toBeLessThan(65535);
+  });
+
+  test("reports success on the commit of a merge queue group", async () => {
+    const context = makeContext();
+
+    await publishMergeGroupCheckRun(context, "queue123", { checkRun: { name: "Gate" } });
+
+    expect(created(context)).toMatchObject({ name: "Gate", head_sha: "queue123", conclusion: "success" });
   });
 });

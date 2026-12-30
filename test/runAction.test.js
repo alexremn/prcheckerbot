@@ -15,18 +15,25 @@ jest.mock("@octokit/rest", () => ({
 
 jest.mock("@octokit/plugin-retry", () => ({ retry: () => ({}) }));
 
-jest.mock("../src/config", () => ({ loadConfig: jest.fn() }));
+jest.mock("../src/config", () => ({ ...jest.requireActual("../src/config"), loadConfig: jest.fn() }));
+jest.mock("../src/github/repoConfig", () => ({ readRepoConfig: jest.fn() }));
 jest.mock("../src/engine/evaluatePullRequest", () => ({ evaluatePullRequest: jest.fn() }));
 jest.mock("../src/github/loadPullRequest", () => ({ loadPullRequest: jest.fn() }));
 jest.mock("../src/github/publishCheckRun", () => ({
   publishCheckRun: jest.fn(),
   publishErrorCheckRun: jest.fn(),
+  publishMergeGroupCheckRun: jest.fn(),
 }));
 
 const { loadConfig } = require("../src/config");
 const { evaluatePullRequest } = require("../src/engine/evaluatePullRequest");
 const { loadPullRequest } = require("../src/github/loadPullRequest");
-const { publishCheckRun, publishErrorCheckRun } = require("../src/github/publishCheckRun");
+const {
+  publishCheckRun,
+  publishErrorCheckRun,
+  publishMergeGroupCheckRun,
+} = require("../src/github/publishCheckRun");
+const { readRepoConfig } = require("../src/github/repoConfig");
 
 const {
   SUPPORTED_EVENTS,
@@ -49,7 +56,7 @@ function makeResults(failures = [], warnings = []) {
 }
 
 function makePayloadPr(overrides = {}) {
-  return { number: 7, additions: 12, deletions: 3, head: { sha: "abc123" }, ...overrides };
+  return { number: 7, additions: 12, deletions: 3, base: { ref: "main" }, head: { sha: "abc123" }, ...overrides };
 }
 
 function writeEventFile(payload) {
@@ -86,6 +93,7 @@ beforeEach(() => {
   loadConfig.mockReturnValue({ checkRun: { name: "PR Checker" } });
   evaluatePullRequest.mockResolvedValue(makeResults());
   loadPullRequest.mockResolvedValue(makePayloadPr());
+  readRepoConfig.mockResolvedValue(null);
   publishCheckRun.mockResolvedValue(undefined);
   publishErrorCheckRun.mockResolvedValue(undefined);
 
@@ -104,8 +112,9 @@ afterEach(() => {
 });
 
 describe("SUPPORTED_EVENTS", () => {
-  test("contains the three pull-request event names the action handles", () => {
+  test("contains the pull request events and the merge queue event", () => {
     expect([...SUPPORTED_EVENTS].sort()).toEqual([
+      "merge_group",
       "pull_request",
       "pull_request_review",
       "pull_request_target",
@@ -537,7 +546,41 @@ describe("runAction pull request loading", () => {
 });
 
 describe("runAction configuration wiring", () => {
-  test("applies INPUT_CONFIG_PATH before loading the config", async () => {
+  // The workspace copy belongs to the pull request: its author could relax the rules.
+  test("takes the config from the base branch instead of the workspace", async () => {
+    readRepoConfig.mockResolvedValue({ checks: { bigPrWarning: { maxChanges: 9 } } });
+    setupActionEnv();
+    process.env.INPUT_CONFIG_PATH = "./ci/pr-checker.json";
+
+    await runAction();
+
+    expect(readRepoConfig.mock.calls[0].slice(1)).toEqual(["main", "ci/pr-checker.json"]);
+    expect(evaluatePullRequest.mock.calls[0][2].checks.bigPrWarning).toMatchObject({ enabled: true, maxChanges: 9 });
+    expect(loadConfig).not.toHaveBeenCalled();
+  });
+
+  test("does not look for a config outside the repository on the base branch", async () => {
+    setupActionEnv();
+    process.env.INPUT_CONFIG_PATH = "/etc/pr-checker.json";
+
+    await runAction();
+
+    expect(readRepoConfig).not.toHaveBeenCalled();
+    expect(loadConfig).toHaveBeenCalled();
+  });
+
+  test("a config that cannot be loaded is reported on the pull request", async () => {
+    readRepoConfig.mockRejectedValue(new Error("Invalid config"));
+    setupActionEnv();
+    process.env.INPUT_CONFIG_PATH = "ci/pr-checker.json";
+    process.env.INPUT_CHECK_RUN_NAME = "Custom Check";
+
+    await expect(runAction()).rejects.toThrow("EXIT:1");
+
+    expect(publishErrorCheckRun.mock.calls[0][3].checkRun.name).toBe("Custom Check");
+  });
+
+  test("falls back to the workspace copy when the base branch has none", async () => {
     let configPathAtLoad;
     loadConfig.mockImplementation(() => {
       configPathAtLoad = process.env.PR_CHECKER_CONFIG_PATH;
@@ -760,5 +803,38 @@ describe("runAction non-Error evaluation rejections", () => {
     expect(readFileOrNull(process.env.GITHUB_STEP_SUMMARY)).toContain(
       "PR checker failed to run: null"
     );
+  });
+});
+
+describe("runAction in a merge queue", () => {
+  test("reports success on the queue's commit without checking a pull request", async () => {
+    readRepoConfig.mockResolvedValue({ checkRun: { name: "Policy" } });
+    setupActionEnv({
+      eventName: "merge_group",
+      payload: { merge_group: { head_sha: "queue123", base_sha: "base123" } },
+    });
+    process.env.INPUT_CONFIG_PATH = "ci/pr-checker.json";
+
+    await runAction();
+
+    expect(readRepoConfig.mock.calls[0][1]).toBe("base123");
+    expect(publishMergeGroupCheckRun).toHaveBeenCalledWith(
+      expect.anything(),
+      "queue123",
+      expect.objectContaining({ checkRun: expect.objectContaining({ name: "Policy" }) })
+    );
+    expect(evaluatePullRequest).not.toHaveBeenCalled();
+    expect(readFileOrNull(process.env.GITHUB_OUTPUT)).toContain("passed=true");
+  });
+});
+
+describe("runAction with a skipped pull request", () => {
+  test("says so in the step summary", async () => {
+    evaluatePullRequest.mockResolvedValue({ ...makeResults(), skipped: "draft pull request" });
+    setupActionEnv();
+
+    await runAction();
+
+    expect(readFileOrNull(process.env.GITHUB_STEP_SUMMARY)).toContain("Skipped: draft pull request");
   });
 });

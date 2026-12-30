@@ -104,6 +104,15 @@ function stripHtmlComments(text) {
   );
 }
 
+// What the author wrote themselves: without comments, headings and checkbox lines,
+// which come from the pull request template.
+function stripTemplate(text) {
+  return stripHtmlComments(text)
+    .replace(/^ {0,3}#{1,6}([ \t].*)?$/gm, "")
+    .replace(/^[ \t]*[-*+] \[[ xX]\].*$/gm, "")
+    .trim();
+}
+
 module.exports = {
   asNumber,
   compileRegex,
@@ -114,5 +123,6 @@ module.exports = {
   lowerCaseKeys,
   startsWithPrefix,
   stripHtmlComments,
+  stripTemplate,
   toLowerStringArray,
 };

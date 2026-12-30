@@ -10,6 +10,8 @@ const PULL_REQUEST_EVENTS = [
   "pull_request.labeled",
   "pull_request.unlabeled",
   "pull_request.edited",
+  "pull_request.ready_for_review",
+  "pull_request.converted_to_draft",
 ];
 
 function makeApp() {
@@ -47,7 +49,7 @@ beforeEach(() => {
 });
 
 describe("registerWebhookHandlers subscriptions", () => {
-  test("subscribes to every pull request, review, check run and check suite event it handles", () => {
+  test("subscribes to every event it handles", () => {
     const app = makeApp();
 
     registerWebhookHandlers(app, {});
@@ -58,6 +60,8 @@ describe("registerWebhookHandlers subscriptions", () => {
       "pull_request_review.dismissed",
       "check_run.rerequested",
       "check_suite.rerequested",
+      "merge_group.checks_requested",
+      "push",
     ]);
   });
 });
@@ -214,5 +218,87 @@ describe("check_suite.rerequested", () => {
 
     expect(context.log.warn).toHaveBeenCalledWith("No PR associated with this check suite");
     expect(runPrValidation).not.toHaveBeenCalled();
+  });
+});
+
+describe("merge queue", () => {
+  test("reports the check on the queue's commit", async () => {
+    const app = makeApp();
+    registerWebhookHandlers(app, {});
+    const create = jest.fn();
+    const context = makeContext({ merge_group: { head_sha: "queue123" } });
+    context.octokit = { rest: { checks: { create } } };
+
+    await app.handlerFor("merge_group.checks_requested")(context);
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ head_sha: "queue123", conclusion: "success" }));
+  });
+});
+
+describe("push to a base branch", () => {
+  const config = { checks: { branchUpToDate: { enabled: true, maxCommitsBehind: 5 } } };
+
+  function pushContext(payload, behindBySha) {
+    const context = makeContext({ ref: "refs/heads/main", deleted: false, commits: [{}, {}], ...payload });
+    context.octokit = {
+      paginate: jest.fn().mockResolvedValue(Object.keys(behindBySha).map((sha, i) => ({ number: i + 1, head: { sha } }))),
+      rest: {
+        pulls: { list: jest.fn() },
+        repos: {
+          compareCommits: jest.fn(async ({ head }) => {
+            if (behindBySha[head] === "error") {
+              throw new Error("502");
+            }
+            return { data: { behind_by: behindBySha[head] } };
+          }),
+        },
+      },
+    };
+    return context;
+  }
+
+  async function push(context, handlerConfig = config) {
+    const app = makeApp();
+    registerWebhookHandlers(app, handlerConfig);
+    await app.handlerFor("push")(context);
+    return runPrValidation.mock.calls.map((call) => call[1].number);
+  }
+
+  test("re-checks only the pull requests that this push took over the limit", async () => {
+    await expect(push(pushContext({}, { a: 6, b: 5, c: 7, alreadyFailing: 8 }))).resolves.toEqual([1, 3]);
+  });
+
+  test("counts from its own commit when another push lands before the check", async () => {
+    const context = pushContext({ after: "first-push", commits: [{}] }, { a: 7 });
+    context.octokit.rest.repos.compareCommits = jest.fn(async ({ base }) => ({
+      data: { behind_by: base === "first-push" ? 6 : 7 },
+    }));
+    await expect(push(context)).resolves.toEqual([1]);
+  });
+
+  test("uses the limit of the repository's own config", async () => {
+    const context = pushContext({}, { a: 1 });
+    const own = { checks: { branchUpToDate: { maxCommitsBehind: 0 } } };
+    context.octokit.rest.repos.getContent = async () => ({
+      data: { content: Buffer.from(JSON.stringify(own)).toString("base64") },
+    });
+
+    await expect(push(context, { ...config, repoConfigPath: ".github/pr.json" })).resolves.toEqual([1]);
+  });
+
+  test("one failed comparison does not stop the others", async () => {
+    await expect(push(pushContext({}, { a: "error", b: 6 }))).resolves.toEqual([2]);
+  });
+
+  test.each([
+    ["a tag", { ref: "refs/tags/v1" }, config],
+    ["a deleted branch", { deleted: true }, config],
+    ["any push while the rule is off", {}, { checks: { branchUpToDate: { enabled: false } } }],
+  ])("ignores %s", async (_label, payload, handlerConfig) => {
+    const context = pushContext(payload, { a: 9 });
+
+    await expect(push(context, handlerConfig)).resolves.toEqual([]);
+
+    expect(context.octokit.paginate).not.toHaveBeenCalled();
   });
 });

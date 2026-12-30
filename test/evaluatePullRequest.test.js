@@ -219,31 +219,31 @@ describe("evaluatePullRequest outcome guards", () => {
   test("ignores a rule that returns undefined", async () => {
     const result = await evaluateWithTemporaryRule(() => undefined);
 
-    expect(result).toEqual({ failures: [], warnings: [] });
+    expect(result).toMatchObject({ failures: [], warnings: [] });
   });
 
   test("ignores a rule that returns null", async () => {
     const result = await evaluateWithTemporaryRule(() => null);
 
-    expect(result).toEqual({ failures: [], warnings: [] });
+    expect(result).toMatchObject({ failures: [], warnings: [] });
   });
 
   test("ignores a rule outcome that carries neither failures nor warnings", async () => {
     const result = await evaluateWithTemporaryRule(() => ({}));
 
-    expect(result).toEqual({ failures: [], warnings: [] });
+    expect(result).toMatchObject({ failures: [], warnings: [] });
   });
 
   test("ignores a rule outcome whose failures and warnings are not arrays", async () => {
     const result = await evaluateWithTemporaryRule(() => ({ failures: "boom", warnings: 7 }));
 
-    expect(result).toEqual({ failures: [], warnings: [] });
+    expect(result).toMatchObject({ failures: [], warnings: [] });
   });
 
   test("ignores a rule outcome with empty failure and warning arrays", async () => {
     const result = await evaluateWithTemporaryRule(() => ({ failures: [], warnings: [] }));
 
-    expect(result).toEqual({ failures: [], warnings: [] });
+    expect(result).toMatchObject({ failures: [], warnings: [] });
   });
 
   test("restores the catalog after a temporary rule is used", async () => {
@@ -319,5 +319,51 @@ describe("buildDerivedState", () => {
 
     expect(derived.title).toBe("feat: x");
     expect(derived.body).toBe("why");
+  });
+});
+
+describe("severity", () => {
+  const checksOff = Object.fromEntries(Object.keys(RULE_CATALOG).map((name) => [name, { enabled: false }]));
+
+  test("a rule set to warning reports the problem without failing the pull request", async () => {
+    const config = { checks: { ...checksOff, labelsRequired: { severity: "warning", message: "❌ add labels" } } };
+
+    const results = await evaluatePullRequest(makeContext(), makePr({ labels: [] }), config);
+
+    expect(results).toEqual({ failures: [], warnings: ["⚠️ add labels"], passed: [] });
+  });
+
+  test("names the rules that passed", async () => {
+    const config = { checks: { ...checksOff, labelsRequired: {}, titlePatternBlock: {} } };
+
+    const { passed } = await evaluatePullRequest(makeContext(), makePr(), config);
+
+    expect(passed).toEqual(["labelsRequired", "titlePatternBlock"]);
+  });
+});
+
+describe("exemptions", () => {
+  const failing = { labels: [], body: "" };
+
+  test.each([
+    ["a draft", { drafts: true }, { draft: true }, "draft pull request"],
+    ["an exempt author", { authors: ["Dependabot[bot]"] }, { user: { login: "dependabot[bot]" } }, "author dependabot[bot] is exempt"],
+  ])("does not check %s", async (_label, exemptions, pr, reason) => {
+    const context = makeContext();
+
+    const results = await evaluatePullRequest(context, makePr({ ...failing, ...pr }), { checks: {}, exemptions });
+
+    expect(results).toEqual({ failures: [], warnings: [], passed: [], skipped: reason });
+    expect(context.octokit.paginate).not.toHaveBeenCalled();
+  });
+
+  test("drafts and bots are checked unless the config says otherwise", async () => {
+    const pr = makePr({ ...failing, draft: true, user: { login: "dependabot[bot]" } });
+    const { exemptions } = require("../config/default.json");
+
+    const results = await evaluatePullRequest(makeContext(), pr, { checks: {}, exemptions });
+
+    expect(results.skipped).toBeUndefined();
+    expect(results.failures).not.toEqual([]);
   });
 });

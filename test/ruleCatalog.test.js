@@ -411,3 +411,108 @@ describe("sensitiveInfoInBody", () => {
     expect(runRule("sensitiveInfoInBody", {}).failures).toHaveLength(0);
   });
 });
+
+describe("shipped defaults", () => {
+  const defaults = require("../config/default.json").checks;
+
+  // Tokens are assembled here so that secret scanners do not flag this file.
+  const long = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+  test.each([
+    ["a GitHub token without a keyword", `use ${"ghp"}_${long} for now`],
+    ["a fine-grained GitHub token", `${"github"}_pat_${long}`],
+    ["a Slack token", `${"xoxb"}-123456789012-abcdefghij`],
+    ["an AWS key id", `${"AKIA"}IOSFODNN7EXAMPLE`],
+    ["a private key", `-----BEGIN RSA ${"PRIVATE"} KEY-----`],
+    ["a password in JSON", '{"password": "hunter2hunter2"}'],
+    ["a password with symbols", "password: p@ss-w0rd!x"],
+  ])("sensitiveInfoInBody finds %s", (_label, body) => {
+    const check = defaults.sensitiveInfoInBody;
+    expect(runRule("sensitiveInfoInBody", { check, pr: makePr({ body }) }).failures).toHaveLength(1);
+  });
+
+  test.each([
+    "the token: authentication flow is simpler now",
+    "password: ${{ secrets.DB_PASSWORD_2 }}",
+    "token: <your-token-1234>",
+    "secret: https://vault.example.com/v1/data",
+    "password: ********1",
+  ])("sensitiveInfoInBody accepts %j", (body) => {
+    const check = defaults.sensitiveInfoInBody;
+    expect(runRule("sensitiveInfoInBody", { check, pr: makePr({ body }) }).failures).toEqual([]);
+  });
+
+  test("sensitiveInfoInBody stays fast on a long body", () => {
+    const body = "token:".repeat(20000) + "x".repeat(50000);
+    const started = Date.now();
+    runRule("sensitiveInfoInBody", { check: defaults.sensitiveInfoInBody, pr: makePr({ body }) });
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  test.each([".env.example", ".env.sample", "app/.env.template"])("sensitiveFiles accepts %s", (filename) => {
+    const data = { files: [{ filename }] };
+    expect(runRule("sensitiveFiles", { check: defaults.sensitiveFiles, data }).failures).toEqual([]);
+  });
+
+  // A team's own review labels do not exist in a new repository, so every PR failed.
+  test("the review labels of one team are not required by default", () => {
+    expect(defaults.requiredLabels.enabled).toBe(false);
+  });
+});
+
+describe("mergeCommits", () => {
+  const commit = (message, parents) => ({ commit: { message }, parents: Array(parents).fill({ sha: "x" }) });
+  const { mergeCommits } = require("../config/default.json").checks;
+
+  test("finds a merge commit with a custom message", () => {
+    const data = { commits: [commit("sync with main", 2)] };
+    expect(runRule("mergeCommits", { check: mergeCommits, data }).failures).toHaveLength(1);
+  });
+
+  test("accepts an ordinary commit whose message starts like a merge", () => {
+    const data = { commits: [commit("Merge branch protection docs into the guide", 1)] };
+    expect(runRule("mergeCommits", { check: mergeCommits, data }).failures).toEqual([]);
+  });
+
+  test("a pattern in the config still decides alone", () => {
+    const check = { pattern: "^sync", message: "no sync commits" };
+    expect(runRule("mergeCommits", { check, data: { commits: [commit("sync", 1)] } }).failures).toEqual(["no sync commits"]);
+    expect(runRule("mergeCommits", { check, data: { commits: [commit("Merge branch 'x'", 2)] } }).failures).toEqual([]);
+  });
+});
+
+describe("descriptionRequired with an unfilled template", () => {
+  test("headings and checkboxes are not a description", () => {
+    const pr = makePr({ body: "## Summary\r\n\r\n## Checklist\r\n- [ ] Tests added\r\n- [x] Docs updated\r\n" });
+    expect(runRule("descriptionRequired", { pr }).failures).toHaveLength(1);
+  });
+
+  test("an empty heading does not hide the line after it", () => {
+    const pr = makePr({ body: "###\nThis fixes the login crash" });
+    expect(runRule("descriptionRequired", { pr }).failures).toEqual([]);
+  });
+
+  test("a body of blank lines is checked quickly", () => {
+    const started = Date.now();
+    runRule("descriptionRequired", { pr: makePr({ body: "\r\n".repeat(32000) }) });
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  test("text under a heading is", () => {
+    const pr = makePr({ body: "## Summary\nFixes the login redirect.\n- [ ] Tests" });
+    expect(runRule("descriptionRequired", { pr }).failures).toEqual([]);
+  });
+});
+
+describe("sensitiveFiles with several files", () => {
+  const check = { blockedExtensions: [".pem"], message: "found {filename}" };
+
+  test("names every file", () => {
+    const data = { files: [{ filename: "a.pem" }, { filename: "ok.js" }, { filename: "b.pem" }] };
+    expect(runRule("sensitiveFiles", { check, data }).failures).toEqual(["found a.pem, b.pem"]);
+  });
+
+  test("shortens a very long list", () => {
+    const data = { files: Array.from({ length: 25 }, (_, i) => ({ filename: `${i}.pem` })) };
+    expect(runRule("sensitiveFiles", { check, data }).failures[0]).toMatch(/19\.pem and 5 more$/);
+  });
+});
