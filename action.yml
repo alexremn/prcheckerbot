@@ -7,11 +7,11 @@ branding:
 
 inputs:
   github-token:
-    description: "Token used to read the PR and publish the check run. Needs `pull-requests: read` and `checks: write`."
+    description: "Token used to read the PR and publish the check run. Needs `pull-requests: read` and `checks: write`, and `contents: read` for `config-path` and the branch freshness rule."
     required: false
     default: ${{ github.token }}
   config-path:
-    description: "Path to a custom rules config JSON file (relative to the workspace). Merged on top of the built-in defaults."
+    description: "Path to a custom rules config JSON file in the repository. Read from the base branch of the pull request, and merged on top of the built-in defaults."
     required: false
     default: ""
   check-run-name:
@@ -33,7 +33,7 @@ outputs:
 
 runs:
   using: "docker"
-  image: "docker://alexremn/prcheckerbot:latest"
+  image: "docker://alexremn/prcheckerbot:2"
   entrypoint: "node"
   args:
     - "/app/src/action.js"
