@@ -253,8 +253,16 @@ jobs:
           # All inputs are optional.
           config-path: .github/pr-checker.json
           check-run-name: PR Checker
-          fail-on-failure: "true"
+          fail-on-failure: "false" # the check run reports the result, see below
 ```
+
+**Make `PR Checker` the required check** in your branch protection or ruleset, not the job
+(`validate`). With `fail-on-failure: "false"` the job passes even when a rule fails.
+
+With `"true"` the job fails too, and that failure stays on the commit: after the author fixes a
+label, the title or the description, `PR Checker` turns green, but GitHub still shows the commit
+as failed until the next push. Use `"true"` if you need the job itself to fail, for example where
+the check run cannot be created (see Forks below).
 
 ### Inputs
 
@@ -280,8 +288,10 @@ The action pulls the prebuilt image
 from Docker Hub — no per-run image build.
 
 > **Forks:** `pull_request` events from forks ship a read-only `GITHUB_TOKEN`, so
-> the check run cannot be created. Use `pull_request_target` if you need to
-> validate fork PRs — review the [security implications][prt-sec] first.
+> the check run cannot be created. With `fail-on-failure: "false"` the result is then
+> only in the job summary, and a required `PR Checker` check stays pending. Use
+> `pull_request_target` if you need to validate fork PRs — review the
+> [security implications][prt-sec] first.
 
 [prt-sec]: https://securitylab.github.com/research/github-actions-preventing-pwn-requests/
 
