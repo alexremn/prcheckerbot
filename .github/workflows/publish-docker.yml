@@ -23,6 +23,9 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.value }}
+      newest: ${{ steps.tag.outputs.newest }}
     env:
       IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/prcheckerbot
     steps:
@@ -50,6 +53,11 @@ jobs:
           echo "value=$tag" >> "$GITHUB_OUTPUT"
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
+          # Only the newest release of a major version moves the major tags: not an -rc,
+          # and not a second run for an older release.
+          newest=$(git tag --list "${tag%%.*}.*" | { grep -vF -- - || true; } | sort -V | tail -n 1)
+          echo "newest=$([ "$tag" = "$newest" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       # The arm64 leg is cross-built on an amd64 runner, which needs the QEMU
       # binfmt handlers — setup-buildx alone does not install them.
       - name: Set up QEMU
@@ -73,10 +81,12 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_NAME }}
+          # Never push `latest`: every v1 release of the action runs it, so it has to stay
+          # on 1.2.0. From v2 on, action.yml runs the major tag.
+          flavor: latest=false
           tags: |
-            # `latest` is what every user of the action runs: releases only, no -rc tags.
-            type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.value, '-') }}
             type=semver,pattern={{version}},value=${{ steps.tag.outputs.value }}
+            type=semver,pattern={{major}},value=${{ steps.tag.outputs.value }},enable=${{ steps.tag.outputs.newest == 'true' }}
 
       - name: Build and push image
         if: steps.tag.outputs.skip != 'true'
@@ -90,3 +100,28 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Only after the image exists: `uses: alexremn/prcheckerbot@v2` follows this git tag to
+  # an action.yml that needs the image.
+  major-tag:
+    needs: publish
+    if: needs.publish.outputs.newest == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Move the major version tag
+        env:
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          MAJOR="${TAG%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$MAJOR" "$TAG"
+          git push origin "$MAJOR" --force
