@@ -1,6 +1,6 @@
 {
   "name": "prcheckerbot",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "description": "GitHub App for PR validation checks",
   "author": "Aleksandr Remniov <alexander@remniov.com>",
   "license": "MIT",
