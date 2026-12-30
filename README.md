@@ -18,6 +18,8 @@ Both modes share the same rule engine and the same config schema.
 - Config-driven validation rules (all checks can be enabled/disabled)
 - Default config committed in the repo
 - Custom config file path via env var
+- Per-repository rules, warning-only rules, and exemptions for drafts and bots
+- Merge queue support
 - Rich PR checks: labels, title/body, reviews, commits, branch freshness, and security
 - GitHub Check Run output directly on PRs
 - Tag-driven releases: GitHub Release, Docker Hub image and Helm chart
@@ -79,30 +81,82 @@ Example override:
 }
 ```
 
+## Upgrading to v2
+
+- **`requiredLabels` is off by default.** The default asked for the labels `review passed` and
+  `qa passed`, which failed every pull request in a repository without them. If you rely on
+  this gate, switch it on in your config **before** you upgrade:
+
+  ```json
+  { "checks": { "requiredLabels": { "enabled": true } } }
+  ```
+
+- **`config-path` is read from the base branch**, or from the default branch if the base has no
+  such file, so editing the file in a pull request no longer changes that pull request's rules.
+  The workflow needs `contents: read`.
+  - Protect every branch that pull requests can target, old release branches too: each brings
+    its own rules, and a check run belongs to the commit, not to one pull request.
+  - With the `pull_request` event, a pull request can still edit the workflow file itself.
+    Protect `.github/` with CODEOWNERS, or use App mode, if authors are not trusted.
+- **`mergeCommits` looks at the commit's parents**, not at its message. If you set your own
+  `pattern`, that still decides.
+- **`descriptionRequired` ignores headings and checkbox lines** left over from a template.
+- **`sensitiveInfoInBody` recognises the token formats** of GitHub, GitLab, Slack, AWS, Google,
+  Stripe and npm, and private keys. Placeholders and plain words after `token:` no longer count.
+- **`.jks`, `.keystore`, `.ppk` and `.tfstate` files are forbidden by default.** If a repository
+  keeps one on purpose, such as an Android `debug.keystore`, set your own list for the check.
+- **App mode does not start without `WEBHOOK_SECRET`.**
+- `alexremn/prcheckerbot@v1` and the image tag `latest` stay on version 1.2.0. If you deploy the
+  image yourself, use `:2`.
+
+## Per-repository Rules (App mode)
+
+Set `repoConfigPath` in the server's config, for example to `.github/pr-checker.json`. The app
+then reads that file from the base branch of each pull request (or from the default branch, if the
+base has none) and merges its `checks` and
+`exemptions` over the server's config. It is off by default: everyone who can push to a base
+branch can then change the rules, and regular expressions from these files run on your server.
+
+## Exemptions
+
+```json
+{
+  "exemptions": { "drafts": true, "authors": ["dependabot[bot]", "renovate[bot]"] }
+}
+```
+
+A pull request of an exempt author gets a neutral check run, which also satisfies branch
+protection. A draft gets no check run until it is marked as ready.
+
 ## Configurable Checks
 
-All checks below support `enabled: true|false` and additional options from `config/default.json`:
+All checks below support `enabled: true|false`, `severity: "error"|"warning"` and additional
+options from `config/default.json`. A rule with `"severity": "warning"` reports the problem
+without failing the pull request:
 
 - `labelsRequired`: minimum number of labels
 - `blockedLabels`: labels that must block merge
 - `titlePatternBlock`: regex for blocked title patterns (for example WIP/Draft)
-- `descriptionRequired`: minimum PR description length
+- `descriptionRequired`: minimum PR description length, not counting headings, checkboxes and
+  HTML comments
 - `blockedReviewLabels`: labels that block review status (for example product review needed)
-- `requiredLabels`: required label groups (`anyOf`)
+- `requiredLabels`: required label groups (`anyOf`), off by default
 - `minApprovals`: minimum number of active APPROVED reviews
   - Counts every reviewer, with or without write access. On a public repository anyone can
     approve, so rely on branch protection there.
 - `baseBranchAllowed`: allowed target branches
 - `bigPrWarning`: warning threshold for changed lines
 - `wipCommitMessages`: regex for blocked commit messages
-- `mergeCommits`: regex for blocked merge commits
+- `mergeCommits`: blocks commits with more than one parent (or that match `pattern`, if set)
 - `fixupCommits`: regex for blocked `fixup!/squash!` commits
 - `meaningfulCommitMessages`: minimum commit subject length + disallowed subjects/prefixes
 - `branchUpToDate`: max commits behind base branch
+  - Checked when the pull request changes. In App mode, subscribe the app to **Push** to
+    re-check open pull requests when their base branch moves.
 - `sensitiveFiles`: blocked file extensions and path patterns (deleted files are allowed)
 - `sensitiveInfoInBody`: regex for sensitive data patterns in PR title and body
-  - Pattern-based — may false-positive on PR bodies that mention `password:` / `token:` in prose.
-    Disable per repo via `"sensitiveInfoInBody": { "enabled": false }` or tighten the regex.
+  - Pattern-based: known token formats, and `password:` / `token:` followed by a value with a
+    digit. Disable per repo via `"sensitiveInfoInBody": { "enabled": false }` or tighten the regex.
 
 GitHub's API returns at most 250 commits and 3,000 files per pull request. Checks on commits
 and files do not see anything beyond that.
@@ -130,6 +184,8 @@ Additional config sections:
    - Pull request
    - Pull request review
    - Check run
+   - Merge group (only if you use a merge queue; needs the permission Merge queues: Read-only)
+   - Push (optional, see `branchUpToDate`)
 5. Generate and download the private key.
 
 ### 2. Configure Environment
@@ -151,8 +207,8 @@ PRIVATE_KEY_PATH=/run/secrets/github-app.pem
 # PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----"
 ```
 
-> **`WEBHOOK_SECRET` must be set.** If left empty, Probot will not verify webhook
-> signatures and the endpoint will accept arbitrary payloads.
+> **`WEBHOOK_SECRET` must be set.** The server refuses to start without it: Probot
+> would otherwise verify webhooks with a publicly known default secret.
 
 Optional:
 
@@ -178,9 +234,10 @@ name: PR Checker
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review, converted_to_draft]
   pull_request_review:
     types: [submitted, dismissed]
+  merge_group: # only needed with a merge queue
 
 permissions:
   contents: read
@@ -191,9 +248,7 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      # Only needed for config-path: the file is read from the workspace.
-      - uses: actions/checkout@v7
-      - uses: alexremn/prcheckerbot@v1
+      - uses: alexremn/prcheckerbot@v2
         with:
           # All inputs are optional.
           config-path: .github/pr-checker.json
@@ -205,8 +260,8 @@ jobs:
 
 | Input              | Default            | Notes                                                              |
 | ------------------ | ------------------ | ------------------------------------------------------------------ |
-| `github-token`     | `${{ github.token }}` | Needs `pull-requests: read` + `checks: write`.                  |
-| `config-path`      | _(empty)_          | Path to a custom rules JSON file relative to the workspace.        |
+| `github-token`     | `${{ github.token }}` | Needs `pull-requests: read` + `checks: write`, and `contents: read` for `config-path`. |
+| `config-path`      | _(empty)_          | Path to a custom rules JSON file, read from the base branch. A file that is not there yet is read from the workspace (needs `actions/checkout`). |
 | `check-run-name`   | `PR Checker`       | Name shown on the PR.                                              |
 | `fail-on-failure`  | `true`             | Exit non-zero when a rule fails (also fails the job).              |
 
@@ -221,7 +276,7 @@ jobs:
 A Markdown step summary is also written to `$GITHUB_STEP_SUMMARY`.
 
 The action pulls the prebuilt image
-[`alexremn/prcheckerbot:latest`](https://hub.docker.com/r/alexremn/prcheckerbot)
+[`alexremn/prcheckerbot:2`](https://hub.docker.com/r/alexremn/prcheckerbot)
 from Docker Hub — no per-run image build.
 
 > **Forks:** `pull_request` events from forks ship a read-only `GITHUB_TOKEN`, so
@@ -264,9 +319,11 @@ Workflow: `.github/workflows/release.yml`
 - Auto-generates release notes from commits/PRs since the previous tag
 - Tags containing `-` (for example `v1.2.3-rc.1`) are marked as prereleases
 
-Cut a release:
+Cut a release. Push `main` first and wait for it: GitHub takes the publishing workflows from
+`main`, not from the tag.
 
 ```bash
+git push origin main
 git tag v1.2.3
 git push origin v1.2.3
 ```
@@ -279,8 +336,9 @@ Workflow: `.github/workflows/publish-docker.yml`
 
 - Trigger: the `Release` workflow completing successfully
 - Builds `.docker/Dockerfile`
-- Pushes multi-arch image (`linux/amd64`, `linux/arm64`) as `:X.Y.Z`, and as `:latest` unless
-  the tag is a prerelease
+- Pushes multi-arch image (`linux/amd64`, `linux/arm64`) as `:X.Y.Z`, and as `:X` if it is
+  the newest release of that major version. `:latest` stays on 1.2.0, which v1 of the action runs
+- Then moves the git tag `vX`, which workflows with `uses: alexremn/prcheckerbot@vX` follow
 
 Required repository secrets:
 
